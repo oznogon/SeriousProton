@@ -187,6 +187,7 @@ namespace {
 SDL_GPUSampler* linear_clamp = nullptr;
 SDL_GPUSampler* linear_repeat = nullptr;
 SDL_GPUSampler* nearest_clamp = nullptr;
+SDL_GPUSampler* nearest_repeat = nullptr;
 
 SDL_GPUSampler* getCachedSampler(SDL_GPUDevice* device, SDL_GPUSampler*& slot,
     SDL_GPUSamplerAddressMode address, SDL_GPUFilter filter)
@@ -244,6 +245,18 @@ SDL_GPUSampler* nearestClampSampler(SDL_GPUDevice* device)
 #endif
 }
 
+SDL_GPUSampler* nearestRepeatSampler(SDL_GPUDevice* device)
+{
+#ifdef SP_WITH_SDL_GPU
+    if (!device)
+        return nullptr;
+    return getCachedSampler(device, nearest_repeat, SDL_GPU_SAMPLERADDRESSMODE_REPEAT, SDL_GPU_FILTER_NEAREST);
+#else
+    (void)device;
+    return nullptr;
+#endif
+}
+
 void releaseSamplers(SDL_GPUDevice* device)
 {
 #ifdef SP_WITH_SDL_GPU
@@ -263,6 +276,11 @@ void releaseSamplers(SDL_GPUDevice* device)
     {
         SDL_ReleaseGPUSampler(device, nearest_clamp);
         nearest_clamp = nullptr;
+    }
+    if (nearest_repeat)
+    {
+        SDL_ReleaseGPUSampler(device, nearest_repeat);
+        nearest_repeat = nullptr;
     }
 #else
     (void)device;

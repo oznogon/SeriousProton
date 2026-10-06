@@ -11,6 +11,8 @@
 #include "graphics/gpuContext.h"
 #ifdef SP_WITH_SDL_GPU
 #include <SDL3/SDL_gpu.h>
+#include "graphics/gpuTexture.h"
+#include "graphics/renderTarget.h"
 #endif
 #include "graphics/image.h"
 #include "resources.h"
@@ -94,9 +96,18 @@ Window::~Window()
 #ifdef SP_WITH_SDL_GPU
     if (sp::gpu::isEnabled() && sp::gpu::isAvailable())
     {
-        SDL_ReleaseWindowFromGPUDevice(sp::gpu::getDevice(), window);
+        SDL_GPUDevice* device = sp::gpu::getDevice();
+        if (gpu_scene_texture)
+        {
+            SDL_ReleaseGPUTexture(device, gpu_scene_texture);
+            gpu_scene_texture = nullptr;
+        }
+        SDL_ReleaseWindowFromGPUDevice(device, window);
         if (all_windows.size() <= 1)
+        {
+            sp::RenderTarget::shutdownGpu(device);
             sp::gpu::shutdown();
+        }
         if (window) SDL_DestroyWindow(window);
         return;
     }
@@ -113,9 +124,8 @@ void Window::render()
         setMode(getMode() == Mode::Window ? Mode::Fullscreen : Mode::Window);
 
 #ifdef SP_WITH_SDL_GPU
-    // Transitional GPU path (Phase 1): clear-only. RenderTarget/RenderChain
-    // still speak OpenGL and are wired up in Phase 4; until then the window
-    // clears to the same background color so backend bring-up is verifiable.
+    // Transitional GPU path (Phase 4): the render chain draws into a scene
+    // texture which is then copied to the swapchain. 3D chains land in Phase 5.
     {
         SDL_GPUDevice* device = sp::gpu::getDevice();
         SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device);
@@ -134,13 +144,58 @@ void Window::render()
         }
         if (swapchain)
         {
-            SDL_GPUColorTargetInfo target{};
-            target.texture = swapchain;
-            target.clear_color = {0.1f, 0.1f, 0.1f, 0.0f};
-            target.load_op = SDL_GPU_LOADOP_CLEAR;
-            target.store_op = SDL_GPU_STOREOP_STORE;
-            SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
-            SDL_EndGPURenderPass(pass);
+            SDL_GPUTextureFormat swapchain_format = SDL_GetGPUSwapchainTextureFormat(device, window);
+            glm::ivec2 pixel_size{static_cast<int>(swapchain_w), static_cast<int>(swapchain_h)};
+            if (!gpu_scene_texture || gpu_scene_size != pixel_size
+                || gpu_scene_format != static_cast<unsigned int>(swapchain_format))
+            {
+                if (gpu_scene_texture)
+                    SDL_ReleaseGPUTexture(device, gpu_scene_texture);
+                SDL_GPUTextureCreateInfo scene_info{};
+                scene_info.type = SDL_GPU_TEXTURETYPE_2D;
+                scene_info.format = swapchain_format;
+                scene_info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+                scene_info.width = swapchain_w;
+                scene_info.height = swapchain_h;
+                scene_info.layer_count_or_depth = 1;
+                scene_info.num_levels = 1;
+                scene_info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+                gpu_scene_texture = SDL_CreateGPUTexture(device, &scene_info);
+                gpu_scene_size = pixel_size;
+                gpu_scene_format = static_cast<unsigned int>(swapchain_format);
+                if (!gpu_scene_texture)
+                    LOG(Error, "[sp-window] Scene texture creation failed: ", SDL_GetError());
+            }
+            if (gpu_scene_texture)
+            {
+                SDL_GPUColorTargetInfo target{};
+                target.texture = gpu_scene_texture;
+                target.clear_color = {0.1f, 0.1f, 0.1f, 0.0f};
+                target.load_op = SDL_GPU_LOADOP_CLEAR;
+                target.store_op = SDL_GPU_STOREOP_STORE;
+                SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
+
+                // Call the first item of the rendering chain.
+                sp::RenderTarget target2d{current_virtual_size, gpu_scene_size};
+                if (target2d.beginGpuFrame(commands, pass, gpu_scene_texture, gpu_scene_size, gpu_scene_format))
+                {
+                    render_chain->render(target2d);
+                    target2d.endGpuFrame();
+                }
+                else
+                {
+                    SDL_EndGPURenderPass(pass);
+                }
+
+                SDL_GPUCopyPass* copy_pass = SDL_BeginGPUCopyPass(commands);
+                SDL_GPUTextureLocation source{};
+                source.texture = gpu_scene_texture;
+                SDL_GPUTextureLocation destination{};
+                destination.texture = swapchain;
+                SDL_CopyGPUTextureToTexture(copy_pass, &source, &destination,
+                    swapchain_w, swapchain_h, 1, false);
+                SDL_EndGPUCopyPass(copy_pass);
+            }
         }
         SDL_SubmitGPUCommandBuffer(commands);
     }
@@ -185,9 +240,47 @@ void Window::swapBuffers()
 void Window::saveAllScreenshotsToFile()
 {
 #ifdef SP_WITH_SDL_GPU
-    // GPU readback via SDL_CopyGPUTextureToTransferBuffer lands in the
-    // RenderTarget port (Phase 4). Until then, report instead of touching GL.
-    LOG(Warning, "[sp-window] Screenshots are not implemented on the SDL3 GPU backend yet.");
+    // GPU path: download the scene texture (top-down rows, matching PNG) and
+    // encode in the background, mirroring the GL flow minus the flip.
+    auto now = time(nullptr);
+    char timestamp[32];
+    strftime(timestamp, sizeof(timestamp), "screenshot_%Y%m%d_%H%M%S", localtime(&now));
+
+    bool multiple = all_windows.size() > 1;
+    int index = 0;
+    SDL_GPUDevice* device = sp::gpu::getDevice();
+    for (auto w : all_windows)
+    {
+        if (!w->gpu_scene_texture)
+            continue;
+        int width = w->gpu_scene_size.x;
+        int height = w->gpu_scene_size.y;
+        auto pixels = std::make_shared<std::vector<glm::u8vec4>>(static_cast<size_t>(width * height));
+        if (!sp::gpu::downloadTextureRGBA(device, w->gpu_scene_texture, width, height, pixels->data()))
+        {
+            LOG(Error, "[sp-window] Failed to download scene texture for screenshot.");
+            continue;
+        }
+
+        char filename[80];
+        if (multiple)
+            snprintf(filename, sizeof(filename), "%s_%d.png", timestamp, index);
+        else
+            snprintf(filename, sizeof(filename), "%s.png", timestamp);
+
+        std::thread([pixels, width, height, filename]()
+        {
+            const string output_directory = ".";
+            string full_path = output_directory + "/" + filename;
+
+            if (stbi_write_png(full_path.c_str(), width, height, 4, pixels->data(), width * 4))
+                LOG(Info, "[sp-window] Screenshot saved: ", full_path);
+            else
+                LOG(Error, "[sp-window] Failed to save screenshot: ", full_path);
+        }).detach();
+
+        index++;
+    }
     return;
 #else
     // Generate a shared timestamp so all windows in this batch share a base

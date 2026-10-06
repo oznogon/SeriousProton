@@ -11,13 +11,20 @@
 
 
 class Window;
+struct SDL_GPUCommandBuffer;
+struct SDL_GPURenderPass;
+struct SDL_GPUDevice;
+struct SDL_GPUTexture;
 namespace sp {
 class Texture;
 
 class RenderTarget : sp::NonCopyable
 {
-private:
+public:
+    // Public (not just Window) so offscreen targets can be rendered headless
+    // in tests; sizing semantics are unchanged.
     RenderTarget(glm::vec2 virtual_size, glm::ivec2 physical_size);
+private:
     void finish(sp::Texture* texture);
 
     friend class ::Window;
@@ -111,6 +118,15 @@ public:
     void drawStretchedHVClipped(sp::Rect rect, sp::Rect clip_rect, float corner_size, std::string_view texture, glm::u8vec4 color={255,255,255,255}, StretchedRotation rotation=StretchedRotation::Rotate0);
 
     void finish();
+
+    // SDL3 GPU frame plumbing (Phase 4). Window::render calls beginGpuFrame
+    // around render_chain->render() so batched geometry lands in the active
+    // pass; finish()/pushClipRegion()/popClipRegion() target it. No-ops that
+    // return false without SP_WITH_SDL_GPU.
+    bool beginGpuFrame(struct SDL_GPUCommandBuffer* commands, struct SDL_GPURenderPass* pass,
+        struct SDL_GPUTexture* target_texture, glm::ivec2 target_size, unsigned int target_format);
+    void endGpuFrame();
+    static void shutdownGpu(struct SDL_GPUDevice* device);
 
     // Functions for using rect masks with glScissor to clip a render.
 

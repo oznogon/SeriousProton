@@ -36,6 +36,7 @@ public:
     //Return between 0.0 and 1.0 to indicate how much area of this texture is already used.
     // Where 0.0 is fully empty and 1.0 is fully used (never really happens due to overhead)
     float usageRate();
+    bool isSmooth() const { return smooth; }
 
     // SDL3 GPU mirror of bind(): lazily creates the GPU texture and uploads
     // pending images. Only available with SP_WITH_SDL_GPU.

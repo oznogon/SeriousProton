@@ -8,6 +8,15 @@
 #include "graphics/ktx2texture.h"
 #include "graphics/opengl.h"
 #include "graphics/shader.h"
+#ifdef SP_WITH_SDL_GPU
+#include "graphics/gpuShader.h"
+#include "graphics/gpuTexture.h"
+#include "graphics/gpuUniforms.h"
+#include "graphics/gpuContext.h"
+#include <SDL3/SDL_gpu.h>
+#include "gpu_spv_batch_textured.h"
+#include "gpu_spv_batch_color.h"
+#endif
 
 #include <glm/gtc/type_ptr.hpp>
 #include <variant>
@@ -67,8 +76,79 @@ static std::unordered_map<string, ImageInfo> image_info;
 static std::unordered_map<sp::Font*, std::unordered_map<int, Rect>> atlas_glyphs;
 static RenderTarget::AtlasSizeMode atlas_size_mode = RenderTarget::AtlasSizeMode::Automatic;
 
+#ifdef SP_WITH_SDL_GPU
+// GPU batch backend (Phase 4). Mirrors the GL immediate-flush design: CPU
+// vectors accumulate per texture, applyBuffer() uploads (cycle) + draws.
+enum class GpuBatchBlend { Alpha = 0, Add = 1, Multiply = 2 };
+enum class GpuBatchTopology { Triangles = 0, Lines = 1, Points = 2 };
+static GpuBatchBlend gpu_blend = GpuBatchBlend::Alpha;
+
+static void setBatchBlend(GLenum src, GLenum dst)
+{
+    if (src == GL_SRC_ALPHA && dst == GL_ONE)
+        gpu_blend = GpuBatchBlend::Add;
+    else if (src == GL_DST_COLOR && dst == GL_ZERO)
+        gpu_blend = GpuBatchBlend::Multiply;
+    else
+        gpu_blend = GpuBatchBlend::Alpha;
+}
+
+// Pipelines: [textured=0/color=1][blend][topology], created lazily per target
+// format (pipelines are format-specific).
+static SDL_GPUGraphicsPipeline* gpu_pipelines[2][3][3] = {};
+static SDL_GPUTextureFormat gpu_pipeline_format = SDL_GPU_TEXTUREFORMAT_INVALID;
+static sp::gpu::ShaderStages gpu_textured_stages;
+static sp::gpu::ShaderStages gpu_color_stages;
+static bool gpu_shaders_compiled = false;
+
+// Static device buffers sized for the largest single flush (vectors are
+// overflow-guarded to < 65535 elements by every draw* appender).
+static constexpr uint32_t gpu_max_batch_verts = 65536;
+static constexpr uint32_t gpu_max_batch_indices = 65536;
+static SDL_GPUBuffer* gpu_vertex_buffer = nullptr;
+static SDL_GPUBuffer* gpu_index_buffer = nullptr;
+static SDL_GPUTransferBuffer* gpu_transfer_buffer = nullptr;
+static constexpr uint32_t gpu_transfer_size =
+    gpu_max_batch_verts * 20 + gpu_max_batch_indices * 2;
+
+// Active frame state, installed by beginGpuFrame().
+static SDL_GPUCommandBuffer* gpu_commands = nullptr;
+static SDL_GPURenderPass* gpu_pass = nullptr;
+static SDL_GPUTexture* gpu_pass_target = nullptr;
+static glm::ivec2 gpu_target_size{0};
+static bool gpu_buffers_ready = false;
+
+static void releaseBatchPipelines(SDL_GPUDevice* device)
+{
+    for (int s = 0; s < 2; s++)
+        for (int b = 0; b < 3; b++)
+            for (int t = 0; t < 3; t++)
+            {
+                if (gpu_pipelines[s][b][t])
+                {
+                    SDL_ReleaseGPUGraphicsPipeline(device, gpu_pipelines[s][b][t]);
+                    gpu_pipelines[s][b][t] = nullptr;
+                }
+            }
+    gpu_pipeline_format = SDL_GPU_TEXTUREFORMAT_INVALID;
+}
+#else
+static void setBatchBlend(GLenum src, GLenum dst)
+{
+    glBlendFunc(src, dst);
+}
+#endif
+
 static glm::ivec2 computeAtlasSize()
 {
+#ifdef SP_WITH_SDL_GPU
+    // No GL context to query; every SDL GPU backend (Vulkan/Metal/D3D11+)
+    // supports 4K 2D textures, so size purely from the mode preference.
+    int desired = 2048;
+    if (atlas_size_mode == RenderTarget::AtlasSizeMode::Force4K)
+        desired = 4096;
+    return {desired, desired};
+#else
     int max_tex = sp::gl::max_texture_size;
     int desired = 2048;
     if (atlas_size_mode == RenderTarget::AtlasSizeMode::Force4K)
@@ -79,6 +159,7 @@ static glm::ivec2 computeAtlasSize()
     int size = 2048;
     while (size * 2 <= desired && size * 2 <= max_tex) size *= 2;
     return {size, size};
+#endif
 }
 
 static const glm::ivec2& getAtlasSize()
@@ -136,6 +217,18 @@ static ImageInfo getTextureInfo(std::string_view texture)
             {
                 auto mip_level = std::min(textureManager.getBaseMipLevel(), ktxtexture.getMipCount() - 1);
                 size = ktxtexture.getSize(mip_level);
+#ifdef SP_WITH_SDL_GPU
+                // GPU builds decode to RGBA (no GL compressed-texture path).
+                auto decoded = ktxtexture.toImage(mip_level);
+                if (decoded.has_value())
+                {
+                    LOG(Info, "[sp-ktx2] Loaded ", texture.data());
+                    auto gputexture = new sp::BasicTexture(decoded.value());
+                    image_info[texture] = { gputexture, size, {0.0f, 0.0f, 1.0f, 1.0f} };
+                    return { gputexture, size, {0.0f, 0.0f, 1.0f, 1.0f} };
+                }
+                else LOG(Warning, "[sp-ktx2] ", texture.data(), " failed to decode into image.");
+#else
                 auto gltexture = ktxtexture.toTexture(mip_level);
 
                 if (gltexture)
@@ -145,6 +238,7 @@ static ImageInfo getTextureInfo(std::string_view texture)
                     return { gltexture.release(), size, {0.0f, 0.0f, 1.0f, 1.0f} };
                 }
                 else LOG(Warning, "[sp-ktx2] ", texture.data(), " failed to load into texture.");
+#endif
             }
             else if (auto to_image = ktxtexture.toImage(); to_image.has_value())
                 image = std::move(to_image.value());
@@ -182,6 +276,12 @@ static ImageInfo getTextureInfo(std::string_view texture)
 RenderTarget::RenderTarget(glm::vec2 virtual_size, glm::ivec2 physical_size)
 : virtual_size(virtual_size), physical_size(physical_size)
 {
+#ifdef SP_WITH_SDL_GPU
+    // GPU backend: no GL shaders/VBOs; the static atlas is still required.
+    setBatchBlend(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    if (!atlas_texture) atlas_texture = new AtlasTexture(getAtlasSize());
+    return;
+#else
     if (!shader)
         shader = new Shader("rendertargetshader", R"(
 [vertex]
@@ -251,9 +351,10 @@ void main()
     glUniformMatrix3fv(shader->getUniformLocation("u_projection"), 1, GL_FALSE, glm::value_ptr(project_matrix));
 
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    setBatchBlend(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
     if (!atlas_texture) atlas_texture = new AtlasTexture(getAtlasSize());
+#endif
 }
 
 void RenderTarget::setDefaultFont(sp::Font* font)
@@ -276,9 +377,11 @@ void RenderTarget::setAtlasSizeMode(AtlasSizeMode mode)
 
     if (mode == AtlasSizeMode::Force4K && sp::gl::max_texture_size < 4096)
     {
+#ifndef SP_WITH_SDL_GPU
         LOG(Warning, "[sp-atlas] 4K atlas not supported (GL_MAX_TEXTURE_SIZE=", sp::gl::max_texture_size, "), falling back to Automatic.");
         atlas_size_mode = AtlasSizeMode::Automatic;
         return;
+#endif
     }
 
     atlas_size_mode = mode;
@@ -291,7 +394,12 @@ RenderTarget::AtlasSizeMode RenderTarget::getAtlasSizeMode()
 
 bool RenderTarget::is4KAtlasSupported()
 {
+#ifdef SP_WITH_SDL_GPU
+    // All SDL GPU backends (Vulkan/Metal/D3D11+) support 4K 2D textures.
+    return true;
+#else
     return sp::gl::max_texture_size >= 4096;
+#endif
 }
 
 sp::Texture* RenderTarget::getAtlasTexture()
@@ -474,10 +582,10 @@ void RenderTarget::drawRotatedSprite(std::string_view texture, glm::vec2 center,
 void RenderTarget::drawRotatedSpriteBlendAdd(std::string_view texture, glm::vec2 center, float size, float rotation)
 {
     finish();
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    setBatchBlend(GL_SRC_ALPHA, GL_ONE);
     drawRotatedSprite(texture, center, size, rotation);
     finish();
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    setBatchBlend(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 }
 
 void RenderTarget::drawGLLine(glm::vec2 start, glm::vec2 end, glm::u8vec4 color)
@@ -543,7 +651,7 @@ void RenderTarget::drawGLLineBlendAdd(const std::vector<glm::vec2>& points, glm:
 {
     if (points.size() < 2) return;
     finish();
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    setBatchBlend(GL_SRC_ALPHA, GL_ONE);
     auto n = lines_vertex_data.size();
 
     for (auto& p : points)
@@ -557,7 +665,7 @@ void RenderTarget::drawGLLineBlendAdd(const std::vector<glm::vec2>& points, glm:
     }
 
     finish();
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    setBatchBlend(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 }
 
 void RenderTarget::drawGLCircleOutline(glm::vec2 center, float radius, float thickness, glm::u8vec4 color, size_t point_count)
@@ -767,20 +875,20 @@ void RenderTarget::drawLine(const std::vector<glm::vec2>& points, float width, g
 void RenderTarget::drawLineBlendAdd(glm::vec2 start, glm::vec2 end, float width, glm::u8vec4 color)
 {
     finish();
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    setBatchBlend(GL_SRC_ALPHA, GL_ONE);
     drawLine(start, end, width, color);
     finish();
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    setBatchBlend(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 }
 
 void RenderTarget::drawLineBlendAdd(const std::vector<glm::vec2>& points, float width, glm::u8vec4 color)
 {
     if (points.size() < 2) return;
     finish();
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    setBatchBlend(GL_SRC_ALPHA, GL_ONE);
     drawLine(points, width, color);
     finish();
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    setBatchBlend(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 }
 
 void RenderTarget::drawPoint(glm::vec2 position, glm::u8vec4 color)
@@ -794,10 +902,10 @@ void RenderTarget::drawPoint(glm::vec2 position, glm::u8vec4 color)
 void RenderTarget::drawRectColorMultiply(const sp::Rect& rect, glm::u8vec4 color)
 {
     finish();
-    glBlendFunc(GL_DST_COLOR, GL_ZERO);
+    setBatchBlend(GL_DST_COLOR, GL_ZERO);
     fillRect(rect, color);
     finish();
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    setBatchBlend(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 }
 
 void RenderTarget::drawCircleOutline(glm::vec2 center, float radius, float thickness, glm::u8vec4 color, size_t point_count)
@@ -1659,6 +1767,277 @@ void RenderTarget::drawStretchedHVClipped(sp::Rect rect, sp::Rect clip_rect, flo
     if (info.texture) finish(info.texture);
 }
 
+#ifdef SP_WITH_SDL_GPU
+//--- SDL3 GPU batch backend -------------------------------------------------
+// Static lifetime mirrors the GL statics above: pipelines/buffers live until
+// shutdownGpu() (last Window teardown). Per-frame state (command buffer, pass,
+// transfer buffer) is installed by beginGpuFrame().
+
+static_assert(sizeof(RenderTarget::VertexData) == 20, "VertexData packing");
+
+static bool ensureGpuResources(SDL_GPUDevice* device, SDL_GPUTextureFormat format)
+{
+    if (gpu_buffers_ready && gpu_pipeline_format == format && gpu_shaders_compiled)
+        return true;
+
+    if (!sp::gpu::initShaderCompiler())
+        return false;
+
+    if (!gpu_shaders_compiled)
+    {
+        if (!sp::gpu::compileShaderStages(device, "batch_textured",
+                kSpv_batch_textured_vert, kSpv_batch_textured_vert_word_count,
+                kSpv_batch_textured_frag, kSpv_batch_textured_frag_word_count, gpu_textured_stages))
+            return false;
+        if (!sp::gpu::compileShaderStages(device, "batch_color",
+                kSpv_batch_color_vert, kSpv_batch_color_vert_word_count,
+                kSpv_batch_color_frag, kSpv_batch_color_frag_word_count, gpu_color_stages))
+            return false;
+        gpu_shaders_compiled = true;
+    }
+
+    if (!gpu_buffers_ready)
+    {
+        SDL_GPUBufferCreateInfo vertex_info{};
+        vertex_info.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
+        vertex_info.size = gpu_max_batch_verts * static_cast<Uint32>(sizeof(RenderTarget::VertexData));
+        gpu_vertex_buffer = SDL_CreateGPUBuffer(device, &vertex_info);
+        SDL_GPUBufferCreateInfo index_info{};
+        index_info.usage = SDL_GPU_BUFFERUSAGE_INDEX;
+        index_info.size = gpu_max_batch_indices * static_cast<Uint32>(sizeof(uint16_t));
+        gpu_index_buffer = SDL_CreateGPUBuffer(device, &index_info);
+        if (!gpu_vertex_buffer || !gpu_index_buffer)
+        {
+            LOG(Error, "[sp-gpu] Batch buffer creation failed: ", SDL_GetError());
+            return false;
+        }
+        gpu_buffers_ready = true;
+    }
+
+    if (gpu_pipeline_format != format)
+    {
+        releaseBatchPipelines(device);
+        gpu_pipeline_format = format;
+    }
+    return true;
+}
+
+static SDL_GPUGraphicsPipeline* getBatchPipeline(SDL_GPUDevice* device, bool textured,
+    GpuBatchBlend blend, GpuBatchTopology topology, SDL_GPUTextureFormat format)
+{
+    if (!ensureGpuResources(device, format))
+        return nullptr;
+    SDL_GPUGraphicsPipeline*& slot =
+        gpu_pipelines[textured ? 0 : 1][static_cast<int>(blend)][static_cast<int>(topology)];
+    if (slot)
+        return slot;
+
+    const sp::gpu::ShaderStages& stages = textured ? gpu_textured_stages : gpu_color_stages;
+
+    SDL_GPUVertexBufferDescription buffer_desc{};
+    buffer_desc.slot = 0;
+    buffer_desc.pitch = static_cast<Uint32>(sizeof(RenderTarget::VertexData));
+    buffer_desc.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+    SDL_GPUVertexAttribute attributes[3]{};
+    attributes[0].location = 0;
+    attributes[0].buffer_slot = 0;
+    attributes[0].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2;
+    attributes[0].offset = 0;
+    attributes[1].location = textured ? 2 : 1;
+    attributes[1].buffer_slot = 0;
+    attributes[1].format = SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM;
+    attributes[1].offset = 8;
+    Uint32 attribute_count = 2;
+    if (textured)
+    {
+        attributes[2].location = 1;
+        attributes[2].buffer_slot = 0;
+        attributes[2].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2;
+        attributes[2].offset = 12;
+        attribute_count = 3;
+    }
+
+    SDL_GPUColorTargetBlendState blend_state{};
+    blend_state.enable_blend = true;
+    blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
+    blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+    switch (blend)
+    {
+    case GpuBatchBlend::Add:
+        blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
+        blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+        blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
+        blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+        break;
+    case GpuBatchBlend::Multiply:
+        blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_DST_COLOR;
+        blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
+        blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_DST_ALPHA;
+        blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
+        break;
+    case GpuBatchBlend::Alpha:
+    default:
+        blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
+        blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+        blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+        blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+        break;
+    }
+
+    SDL_GPUColorTargetDescription color_target{};
+    color_target.format = format;
+    color_target.blend_state = blend_state;
+
+    SDL_GPUGraphicsPipelineCreateInfo info{};
+    info.vertex_shader = stages.vertex;
+    info.fragment_shader = stages.fragment;
+    info.vertex_input_state.num_vertex_buffers = 1;
+    info.vertex_input_state.vertex_buffer_descriptions = &buffer_desc;
+    info.vertex_input_state.num_vertex_attributes = attribute_count;
+    info.vertex_input_state.vertex_attributes = attributes;
+    switch (topology)
+    {
+    case GpuBatchTopology::Lines:
+        info.primitive_type = SDL_GPU_PRIMITIVETYPE_LINELIST;
+        break;
+    case GpuBatchTopology::Points:
+        info.primitive_type = SDL_GPU_PRIMITIVETYPE_POINTLIST;
+        break;
+    case GpuBatchTopology::Triangles:
+    default:
+        info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+        break;
+    }
+    info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+    info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+    info.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_1;
+    info.target_info.num_color_targets = 1;
+    info.target_info.color_target_descriptions = &color_target;
+
+    slot = SDL_CreateGPUGraphicsPipeline(device, &info);
+    if (!slot)
+        LOG(Error, "[sp-gpu] Batch pipeline creation failed: ", SDL_GetError());
+    return slot;
+}
+
+// Upload one flushed batch (cycle) and draw it into the active pass.
+// SDL forbids copy passes inside a render pass, so the pass is ended,
+// uploads are recorded, and a fresh LOAD pass is begun (scissor re-applied).
+static void drawGpuBatch(SDL_GPUDevice* device, SDL_GPUTexture* texture, SDL_GPUSampler* sampler,
+    const std::vector<RenderTarget::VertexData>& data, const std::vector<uint16_t>& index,
+    GpuBatchTopology topology, bool textured, glm::vec2 virtual_size)
+{
+    if (data.empty() || index.empty() || !gpu_commands || !texture || !sampler)
+        return;
+    SDL_GPUTextureFormat format = gpu_pipeline_format;
+    SDL_GPUGraphicsPipeline* pipeline =
+        getBatchPipeline(device, textured, gpu_blend, topology, format);
+    if (!pipeline || !gpu_pass_target)
+        return;
+
+    uint32_t vertex_bytes = static_cast<uint32_t>(data.size() * sizeof(RenderTarget::VertexData));
+    uint32_t index_bytes = static_cast<uint32_t>(index.size() * sizeof(uint16_t));
+
+    if (gpu_pass)
+    {
+        SDL_EndGPURenderPass(gpu_pass);
+        gpu_pass = nullptr;
+    }
+    uint8_t* mapped = static_cast<uint8_t*>(SDL_MapGPUTransferBuffer(device, gpu_transfer_buffer, true));
+    if (!mapped)
+    {
+        LOG(Error, "[sp-gpu] Batch transfer map failed: ", SDL_GetError());
+        return;
+    }
+    std::memcpy(mapped, data.data(), vertex_bytes);
+    std::memcpy(mapped + vertex_bytes, index.data(), index_bytes);
+    SDL_UnmapGPUTransferBuffer(device, gpu_transfer_buffer);
+
+    SDL_GPUCopyPass* copy_pass = SDL_BeginGPUCopyPass(gpu_commands);
+    SDL_GPUTransferBufferLocation vertex_source{};
+    vertex_source.transfer_buffer = gpu_transfer_buffer;
+    SDL_GPUBufferRegion vertex_dest{};
+    vertex_dest.buffer = gpu_vertex_buffer;
+    vertex_dest.size = vertex_bytes;
+    SDL_UploadToGPUBuffer(copy_pass, &vertex_source, &vertex_dest, true);
+    SDL_GPUTransferBufferLocation index_source{};
+    index_source.transfer_buffer = gpu_transfer_buffer;
+    index_source.offset = vertex_bytes;
+    SDL_GPUBufferRegion index_dest{};
+    index_dest.buffer = gpu_index_buffer;
+    index_dest.size = index_bytes;
+    SDL_UploadToGPUBuffer(copy_pass, &index_source, &index_dest, true);
+    SDL_EndGPUCopyPass(copy_pass);
+
+    SDL_GPUColorTargetInfo target{};
+    target.texture = gpu_pass_target;
+    target.load_op = SDL_GPU_LOADOP_LOAD;
+    target.store_op = SDL_GPU_STOREOP_STORE;
+    gpu_pass = SDL_BeginGPURenderPass(gpu_commands, &target, 1, nullptr);
+    if (!gpu_pass)
+    {
+        LOG(Error, "[sp-gpu] Render pass resume failed: ", SDL_GetError());
+        return;
+    }
+    if (!clip_region_stack.empty())
+    {
+        const auto& top = clip_region_stack.back();
+        SDL_Rect scissor{top[0], top[1], top[2], top[3]};
+        SDL_SetGPUScissor(gpu_pass, &scissor);
+    }
+
+    sp::gpu::BatchVertexUniforms uniforms;
+    uniforms.proj = {2.0f / virtual_size.x, -2.0f / virtual_size.y, -1.0f, 1.0f};
+    SDL_PushGPUVertexUniformData(gpu_commands, 0, &uniforms, sizeof(uniforms));
+
+    SDL_GPUTextureSamplerBinding sampler_binding{texture, sampler};
+    SDL_BindGPUFragmentSamplers(gpu_pass, 0, &sampler_binding, 1);
+    SDL_BindGPUGraphicsPipeline(gpu_pass, pipeline);
+    SDL_GPUBufferBinding vertex_binding{gpu_vertex_buffer, 0};
+    SDL_BindGPUVertexBuffers(gpu_pass, 0, &vertex_binding, 1);
+    SDL_GPUBufferBinding index_binding{gpu_index_buffer, 0};
+    SDL_BindGPUIndexBuffer(gpu_pass, &index_binding, SDL_GPU_INDEXELEMENTSIZE_16BIT);
+    SDL_DrawGPUIndexedPrimitives(gpu_pass, static_cast<Uint32>(index.size()), 1, 0, 0, 0);
+}
+
+// Resolve the SDL texture + sampler for a batch flush. Mirrors the GL
+// texture-unit-0 binding (atlas repeat, BasicTexture flags).
+static bool resolveGpuTexture(SDL_GPUDevice* device, sp::Texture* texture,
+    SDL_GPUTexture*& out_texture, SDL_GPUSampler*& out_sampler)
+{
+    if (texture == atlas_texture)
+    {
+        out_texture = atlas_texture->getGpuTexture(device);
+        if (!out_texture)
+            return false;
+        out_sampler = atlas_texture->isSmooth()
+            ? sp::gpu::linearRepeatSampler(device)
+            : sp::gpu::nearestRepeatSampler(device);
+        return out_sampler != nullptr;
+    }
+    if (auto basic = dynamic_cast<sp::BasicTexture*>(texture))
+    {
+        out_texture = basic->getGpuTexture();
+        if (!out_texture)
+        {
+            LOG(Warning, "[sp-gpu] BasicTexture has no GPU mirror; skipping batch.");
+            return false;
+        }
+        if (basic->getGpuRepeated())
+            out_sampler = basic->getGpuSmooth()
+                ? sp::gpu::linearRepeatSampler(device)
+                : sp::gpu::nearestRepeatSampler(device);
+        else
+            out_sampler = basic->getGpuSmooth()
+                ? sp::gpu::linearClampSampler(device)
+                : sp::gpu::nearestClampSampler(device);
+        return out_sampler != nullptr;
+    }
+    LOG(Warning, "[sp-gpu] Unsupported texture type in 2D batch; skipping.");
+    return false;
+}
+#endif // SP_WITH_SDL_GPU
+
 void RenderTarget::finish()
 {
     finish(atlas_texture);
@@ -1666,6 +2045,27 @@ void RenderTarget::finish()
 
 void RenderTarget::applyBuffer(sp::Texture* texture, std::vector<VertexData> &data, std::vector<uint16_t> &index, int mode)
 {
+#ifdef SP_WITH_SDL_GPU
+    if (data.empty())
+        return;
+    SDL_GPUDevice* device = sp::gpu::getDevice();
+    SDL_GPUTexture* gpu_texture = nullptr;
+    SDL_GPUSampler* sampler = nullptr;
+    if (!resolveGpuTexture(device, texture, gpu_texture, sampler))
+    {
+        data.clear();
+        index.clear();
+        return;
+    }
+    GpuBatchTopology topology = GpuBatchTopology::Triangles;
+    if (mode == GL_LINES)
+        topology = GpuBatchTopology::Lines;
+    else if (mode == GL_POINTS)
+        topology = GpuBatchTopology::Points;
+    drawGpuBatch(device, gpu_texture, sampler, data, index, topology, true, virtual_size);
+    data.clear();
+    index.clear();
+#else
     if (data.size())
     {
         shader->bind();
@@ -1691,6 +2091,7 @@ void RenderTarget::applyBuffer(sp::Texture* texture, std::vector<VertexData> &da
         data.clear();
         index.clear();
     }
+#endif
 }
 
 void RenderTarget::finish(sp::Texture* texture)
@@ -1702,6 +2103,19 @@ void RenderTarget::finish(sp::Texture* texture)
     // Draw quad-based wide lines
     if (quad_lines_vertex_data.size())
     {
+#ifdef SP_WITH_SDL_GPU
+        // Color-only pipeline; same current blend mode, no texture needed.
+        // A 1x1 sampler binding is still required by SDL, so bind the atlas.
+        SDL_GPUDevice* device = sp::gpu::getDevice();
+        SDL_GPUTexture* gpu_texture = nullptr;
+        SDL_GPUSampler* sampler = nullptr;
+        if (resolveGpuTexture(device, atlas_texture, gpu_texture, sampler))
+            drawGpuBatch(device, gpu_texture, sampler,
+                quad_lines_vertex_data, quad_lines_index_data,
+                GpuBatchTopology::Triangles, false, virtual_size);
+        quad_lines_vertex_data.clear();
+        quad_lines_index_data.clear();
+#else
         quad_line_shader->bind();
 
         glm::mat3 project_matrix{1.0f};
@@ -1729,10 +2143,13 @@ void RenderTarget::finish(sp::Texture* texture)
         // Re-bind the standard shader for subsequent operations
         shader->bind();
         glUniformMatrix3fv(shader->getUniformLocation("u_projection"), 1, GL_FALSE, glm::value_ptr(project_matrix));
+#endif
     }
 
+#ifndef SP_WITH_SDL_GPU
     glBindBuffer(GL_ARRAY_BUFFER, GL_NONE);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, GL_NONE);
+#endif
 }
 
 glm::vec2 RenderTarget::getVirtualSize()
@@ -1763,10 +2180,15 @@ void RenderTarget::pushClipRegion(sp::Rect virtual_rect)
     GLint ph = std::max(0, px_max.y - px_min.y);
 
     // Convert coordinates to OpenGL bottom-left origin.
+    // (The GPU backend keeps the top-down origin SDL expects.)
+#ifdef SP_WITH_SDL_GPU
+    std::array<GLint, 4> new_rect = {px, py, pw, ph};
+#else
     GLint py_gl = physical_size.y - (py + ph);
 
     // Add the clip region.
     std::array<GLint, 4> new_rect = {px, py_gl, pw, ph};
+#endif
 
     // If nested, intersect this rect with the previous rect in the stack.
     // Newly stacked rects shouldn't expand the active clipping region.
@@ -1785,8 +2207,17 @@ void RenderTarget::pushClipRegion(sp::Rect virtual_rect)
 
     // Clip the render to the clip region.
     clip_region_stack.push_back(new_rect);
+#ifdef SP_WITH_SDL_GPU
+    if (gpu_pass)
+    {
+        SDL_Rect scissor{
+            new_rect[0], new_rect[1], new_rect[2], new_rect[3]};
+        SDL_SetGPUScissor(gpu_pass, &scissor);
+    }
+#else
     glScissor(new_rect[0], new_rect[1], new_rect[2], new_rect[3]);
     glEnable(GL_SCISSOR_TEST);
+#endif
 }
 
 void RenderTarget::popClipRegion()
@@ -1799,17 +2230,125 @@ void RenderTarget::popClipRegion()
 
     // If that was the last rect, or there weren't any, stop clipping.
     // Otherwise, clip to the back rect.
+    // (SDL has no scissor disable; restore the full target instead.)
+#ifdef SP_WITH_SDL_GPU
+    if (gpu_pass)
+    {
+        SDL_Rect scissor{0, 0, gpu_target_size.x, gpu_target_size.y};
+        if (!clip_region_stack.empty())
+        {
+            const auto& top = clip_region_stack.back();
+            scissor = SDL_Rect{top[0], top[1], top[2], top[3]};
+        }
+        SDL_SetGPUScissor(gpu_pass, &scissor);
+    }
+#else
     if (clip_region_stack.empty()) glDisable(GL_SCISSOR_TEST);
     else
     {
         const auto& top = clip_region_stack.back();
         glScissor(top[0], top[1], top[2], top[3]);
     }
+#endif
 }
 
 glm::ivec2 RenderTarget::getTextureSize(std::string_view texture)
 {
     return getTextureInfo(texture).size;
+}
+
+bool RenderTarget::beginGpuFrame(SDL_GPUCommandBuffer* commands, SDL_GPURenderPass* pass,
+    SDL_GPUTexture* target_texture, glm::ivec2 target_size, unsigned int target_format)
+{
+#ifdef SP_WITH_SDL_GPU
+    SDL_GPUDevice* device = sp::gpu::getDevice();
+    if (!device || !commands || !pass || !target_texture)
+        return false;
+    if (!ensureGpuResources(device, static_cast<SDL_GPUTextureFormat>(target_format)))
+        return false;
+    if (!gpu_transfer_buffer)
+    {
+        SDL_GPUTransferBufferCreateInfo transfer_info{};
+        transfer_info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+        // Sum of the largest single flush plus headroom for several flushes.
+        transfer_info.size = 8 * 1024 * 1024;
+        gpu_transfer_buffer = SDL_CreateGPUTransferBuffer(device, &transfer_info);
+        if (!gpu_transfer_buffer)
+        {
+            LOG(Error, "[sp-gpu] Batch transfer buffer creation failed: ", SDL_GetError());
+            return false;
+        }
+    }
+    gpu_commands = commands;
+    gpu_pass = pass;
+    gpu_pass_target = target_texture;
+    gpu_target_size = target_size;
+    return true;
+#else
+    (void)commands; (void)pass; (void)target_texture; (void)target_size; (void)target_format;
+    return false;
+#endif
+}
+
+void RenderTarget::endGpuFrame()
+{
+#ifdef SP_WITH_SDL_GPU
+    // Flush any pending batches into the pass, then close it. Draws may have
+    // re-begun the pass (uploads split passes), so the current pass - not the
+    // caller's original - is ended here.
+    finish();
+    if (gpu_transfer_buffer)
+    {
+        SDL_GPUDevice* device = sp::gpu::getDevice();
+        if (device)
+            SDL_ReleaseGPUTransferBuffer(device, gpu_transfer_buffer);
+        gpu_transfer_buffer = nullptr;
+    }
+    if (gpu_pass)
+    {
+        SDL_EndGPURenderPass(gpu_pass);
+        gpu_pass = nullptr;
+    }
+    gpu_commands = nullptr;
+    gpu_pass_target = nullptr;
+#endif
+}
+
+void RenderTarget::shutdownGpu(SDL_GPUDevice* device)
+{
+#ifdef SP_WITH_SDL_GPU
+    if (!device)
+        return;
+    releaseBatchPipelines(device);
+    if (gpu_transfer_buffer)
+    {
+        SDL_ReleaseGPUTransferBuffer(device, gpu_transfer_buffer);
+        gpu_transfer_buffer = nullptr;
+    }
+    if (gpu_vertex_buffer)
+    {
+        SDL_ReleaseGPUBuffer(device, gpu_vertex_buffer);
+        gpu_vertex_buffer = nullptr;
+    }
+    if (gpu_index_buffer)
+    {
+        SDL_ReleaseGPUBuffer(device, gpu_index_buffer);
+        gpu_index_buffer = nullptr;
+    }
+    if (gpu_shaders_compiled)
+    {
+        sp::gpu::releaseShaderStages(device, gpu_textured_stages);
+        sp::gpu::releaseShaderStages(device, gpu_color_stages);
+        gpu_shaders_compiled = false;
+    }
+    sp::gpu::releaseSamplers(device);
+    gpu_buffers_ready = false;
+    gpu_commands = nullptr;
+    gpu_pass = nullptr;
+    gpu_pass_target = nullptr;
+#else
+    (void)device;
+#endif
 }
 
 }

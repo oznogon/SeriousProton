@@ -47,6 +47,7 @@ bool downloadTextureRGBA(SDL_GPUDevice* device, SDL_GPUTexture* texture,
 SDL_GPUSampler* linearClampSampler(SDL_GPUDevice* device);
 SDL_GPUSampler* linearRepeatSampler(SDL_GPUDevice* device);
 SDL_GPUSampler* nearestClampSampler(SDL_GPUDevice* device);
+SDL_GPUSampler* nearestRepeatSampler(SDL_GPUDevice* device);
 void releaseSamplers(SDL_GPUDevice* device);
 
 // RAII sampled 2D texture. Move-only.
