@@ -118,6 +118,7 @@ struct GpuTargetEntry
     SDL_GPUTexture* depth = nullptr;
     glm::ivec2 size{0};
     SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_INVALID;
+    SDL_GPUTextureFormat depth_format = SDL_GPU_TEXTUREFORMAT_INVALID;
 };
 static std::vector<GpuTargetEntry> gpu_target_stack;
 static glm::ivec4 gpu_viewport{0}; // x, y, w, h in target pixels; w/h <= 0 means full target.
@@ -2271,13 +2272,14 @@ glm::ivec2 RenderTarget::getTextureSize(std::string_view texture)
 }
 
 void RenderTarget::pushGpuTarget(SDL_GPUTexture* color, SDL_GPUTexture* depth,
-    glm::ivec2 size, unsigned int format)
+    glm::ivec2 size, unsigned int format, unsigned int depth_format)
 {
 #ifdef SP_WITH_SDL_GPU
     gpu_target_stack.push_back({color, depth, size,
-        static_cast<SDL_GPUTextureFormat>(format)});
+        static_cast<SDL_GPUTextureFormat>(format),
+        static_cast<SDL_GPUTextureFormat>(depth_format)});
 #else
-    (void)color; (void)depth; (void)size; (void)format;
+    (void)color; (void)depth; (void)size; (void)format; (void)depth_format;
 #endif
 }
 
@@ -2397,6 +2399,28 @@ SDL_GPUTexture* RenderTarget::getGpuTargetTexture()
     return gpu_target_stack.back().color;
 #else
     return nullptr;
+#endif
+}
+
+unsigned int RenderTarget::getGpuTargetFormat()
+{
+#ifdef SP_WITH_SDL_GPU
+    if (gpu_target_stack.empty())
+        return 0;
+    return static_cast<unsigned int>(gpu_target_stack.back().format);
+#else
+    return 0;
+#endif
+}
+
+unsigned int RenderTarget::getGpuDepthFormat()
+{
+#ifdef SP_WITH_SDL_GPU
+    if (gpu_target_stack.empty())
+        return 0;
+    return static_cast<unsigned int>(gpu_target_stack.back().depth_format);
+#else
+    return 0;
 #endif
 }
 

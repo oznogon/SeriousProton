@@ -13,6 +13,7 @@
 typedef struct SDL_GPUDevice SDL_GPUDevice;
 typedef struct SDL_GPUSampler SDL_GPUSampler;
 typedef struct SDL_GPUTexture SDL_GPUTexture;
+typedef struct SDL_GPUBuffer SDL_GPUBuffer;
 
 namespace sp {
 namespace gpu {
@@ -49,6 +50,12 @@ SDL_GPUSampler* linearRepeatSampler(SDL_GPUDevice* device);
 SDL_GPUSampler* nearestClampSampler(SDL_GPUDevice* device);
 SDL_GPUSampler* nearestRepeatSampler(SDL_GPUDevice* device);
 void releaseSamplers(SDL_GPUDevice* device);
+
+// Upload into a device-local buffer mid-frame: ends the active render pass,
+// copies, and resumes a LOAD pass (SDL forbids nested passes). Used for
+// dynamic 3D geometry (spacedust, particles, client arrays).
+bool uploadBufferDynamic(SDL_GPUDevice* device, struct SDL_GPUBuffer* dst,
+    unsigned int dst_offset, const void* data, unsigned int bytes);
 
 // RAII sampled 2D texture. Move-only.
 class GpuTexture

@@ -201,7 +201,7 @@ void Window::render()
                 SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &target, 1, &depth);
 
                 sp::RenderTarget::pushGpuTarget(gpu_scene_texture, gpu_depth_texture,
-                    gpu_scene_size, gpu_scene_format);
+                    gpu_scene_size, gpu_scene_format, gpu_depth_format);
                 // Call the first item of the rendering chain.
                 sp::RenderTarget target2d{current_virtual_size, gpu_scene_size};
                 if (target2d.beginGpuFrame(commands, pass))

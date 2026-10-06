@@ -1,5 +1,6 @@
 #include "graphics/gpuTexture.h"
 #include "graphics/gpuContext.h"
+#include "graphics/renderTarget.h"
 #include "logging.h"
 
 #include <SDL3/SDL.h>
@@ -284,6 +285,54 @@ void releaseSamplers(SDL_GPUDevice* device)
     }
 #else
     (void)device;
+#endif
+}
+
+bool uploadBufferDynamic(SDL_GPUDevice* device, SDL_GPUBuffer* dst,
+    unsigned int dst_offset, const void* data, unsigned int bytes)
+{
+#ifdef SP_WITH_SDL_GPU
+    if (!device || !dst || !data || bytes == 0)
+        return false;
+    SDL_GPUCommandBuffer* commands = sp::RenderTarget::getGpuCommands();
+    if (!commands)
+        return false;
+    // A copy pass cannot nest inside the render pass: suspend, copy, resume.
+    sp::RenderTarget::endGpuPass();
+
+    SDL_GPUTransferBufferCreateInfo transfer_info{};
+    transfer_info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+    transfer_info.size = bytes;
+    SDL_GPUTransferBuffer* transfer = SDL_CreateGPUTransferBuffer(device, &transfer_info);
+    if (!transfer)
+    {
+        LOG(Error, "[sp-gpu] Dynamic transfer creation failed: ", SDL_GetError());
+        return false;
+    }
+    void* mapped = SDL_MapGPUTransferBuffer(device, transfer, false);
+    if (!mapped)
+    {
+        LOG(Error, "[sp-gpu] Dynamic transfer map failed: ", SDL_GetError());
+        SDL_ReleaseGPUTransferBuffer(device, transfer);
+        return false;
+    }
+    std::memcpy(mapped, data, bytes);
+    SDL_UnmapGPUTransferBuffer(device, transfer);
+
+    SDL_GPUCopyPass* copy_pass = SDL_BeginGPUCopyPass(commands);
+    SDL_GPUTransferBufferLocation source{};
+    source.transfer_buffer = transfer;
+    SDL_GPUBufferRegion dest{};
+    dest.buffer = dst;
+    dest.offset = dst_offset;
+    dest.size = bytes;
+    SDL_UploadToGPUBuffer(copy_pass, &source, &dest, true);
+    SDL_EndGPUCopyPass(copy_pass);
+    SDL_ReleaseGPUTransferBuffer(device, transfer);
+    return sp::RenderTarget::resumeGpuPass() != nullptr;
+#else
+    (void)device; (void)dst; (void)dst_offset; (void)data; (void)bytes;
+    return false;
 #endif
 }
 
