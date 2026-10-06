@@ -8,6 +8,10 @@
 #endif
 
 #include "graphics/opengl.h"
+#include "graphics/gpuContext.h"
+#ifdef SP_WITH_SDL_GPU
+#include <SDL3/SDL_gpu.h>
+#endif
 #include "graphics/image.h"
 #include "resources.h"
 #include "Updatable.h"
@@ -28,7 +32,9 @@
 sp::io::Keybinding fullscreen_key{"FULLSCREEN"};
 sp::io::Keybinding screenshot_key{"SCREENSHOT"};
 
-static string getFromEnvironment(const char* key, string default_value) {
+// Note: currently only consumed by the OpenGL path (SP_GL_* overrides);
+// the GPU backend will use SP_GPU_BACKEND in a later phase. Kept shared to avoid divergence.
+[[maybe_unused]] static string getFromEnvironment(const char* key, string default_value) {
     auto value = getenv(key);
     if (!value)
         return default_value;
@@ -55,9 +61,14 @@ Window::Window(glm::vec2 virtual_size, Mode mode, RenderChain* render_chain, int
 #endif
 
     create();
+#ifndef SP_WITH_SDL_GPU
     sp::initOpenGL();
 
     // Enable multisampling after OpenGL is initialized.
+#else
+    // GPU backend: no GL context to init; multisampling becomes a
+    // multisample resolve target (pending). FSAA values are still validated below.
+#endif
     switch (fsaa)
     {
     case 0:
@@ -67,7 +78,9 @@ Window::Window(glm::vec2 virtual_size, Mode mode, RenderChain* render_chain, int
     case 4:
     case 8:
         // Expected inputs for FSAA.
+#ifndef SP_WITH_SDL_GPU
         glEnable(GL_MULTISAMPLE);
+#endif
         break;
     default:
         LOG(Warning, "[sp-window] FSAA must be off (0), 2x, 4x, or 8x, but ", fsaa , "x was passed and ignored.");
@@ -78,6 +91,16 @@ Window::Window(glm::vec2 virtual_size, Mode mode, RenderChain* render_chain, int
 
 Window::~Window()
 {
+#ifdef SP_WITH_SDL_GPU
+    if (sp::gpu::isEnabled() && sp::gpu::isAvailable())
+    {
+        SDL_ReleaseWindowFromGPUDevice(sp::gpu::getDevice(), window);
+        if (all_windows.size() <= 1)
+            sp::gpu::shutdown();
+        if (window) SDL_DestroyWindow(window);
+        return;
+    }
+#endif
     if (gl_context && all_windows.size() <= 1)
         SDL_GL_DestroyContext(gl_context);
 
@@ -89,6 +112,44 @@ void Window::render()
     if (fullscreen_key.getDown())
         setMode(getMode() == Mode::Window ? Mode::Fullscreen : Mode::Window);
 
+#ifdef SP_WITH_SDL_GPU
+    // Transitional GPU path (Phase 1): clear-only. RenderTarget/RenderChain
+    // still speak OpenGL and are wired up in Phase 4; until then the window
+    // clears to the same background color so backend bring-up is verifiable.
+    {
+        SDL_GPUDevice* device = sp::gpu::getDevice();
+        SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device);
+        if (!commands)
+        {
+            LOG(Error, "[sp-window] SDL_AcquireGPUCommandBuffer failed: ", SDL_GetError());
+            return;
+        }
+        SDL_GPUTexture* swapchain = nullptr;
+        Uint32 swapchain_w = 0, swapchain_h = 0;
+        if (!SDL_AcquireGPUSwapchainTexture(commands, window, &swapchain, &swapchain_w, &swapchain_h))
+        {
+            LOG(Error, "[sp-window] SDL_AcquireGPUSwapchainTexture failed: ", SDL_GetError());
+            SDL_SubmitGPUCommandBuffer(commands);
+            return;
+        }
+        if (swapchain)
+        {
+            SDL_GPUColorTargetInfo target{};
+            target.texture = swapchain;
+            target.clear_color = {0.1f, 0.1f, 0.1f, 0.0f};
+            target.load_op = SDL_GPU_LOADOP_CLEAR;
+            target.store_op = SDL_GPU_STOREOP_STORE;
+            SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
+            SDL_EndGPURenderPass(pass);
+        }
+        SDL_SubmitGPUCommandBuffer(commands);
+    }
+
+    // If multimonitor, trigger screenshots only on the first window.
+    if (*all_windows.front() == this && screenshot_key.getDown())
+        saveAllScreenshotsToFile();
+    return;
+#else
     SDL_GL_MakeCurrent(window, gl_context);
 
     int w, h;
@@ -107,16 +168,28 @@ void Window::render()
     // If multimonitor, trigger screenshots only on the first window.
     if (*all_windows.front() == this && screenshot_key.getDown())
         saveAllScreenshotsToFile();
+#endif
 }
 
 void Window::swapBuffers()
 {
+#ifdef SP_WITH_SDL_GPU
+    // GPU path submits inside render(); nothing left to swap (no GL back buffer).
+    (void)0;
+#else
     SDL_GL_MakeCurrent(window, gl_context);
     SDL_GL_SwapWindow(window);
+#endif
 }
 
 void Window::saveAllScreenshotsToFile()
 {
+#ifdef SP_WITH_SDL_GPU
+    // GPU readback via SDL_CopyGPUTextureToTransferBuffer lands in the
+    // RenderTarget port (Phase 4). Until then, report instead of touching GL.
+    LOG(Warning, "[sp-window] Screenshots are not implemented on the SDL3 GPU backend yet.");
+    return;
+#else
     // Generate a shared timestamp so all windows in this batch share a base
     // name.
     auto now = time(nullptr);
@@ -168,6 +241,7 @@ void Window::saveAllScreenshotsToFile()
 
         index++;
     }
+#endif
 }
 
 void Window::setMode(Mode new_mode)
@@ -290,6 +364,10 @@ void Window::create()
     // Create the window of the application
     auto size = calculateWindowSize();
 
+#ifdef SP_WITH_SDL_GPU
+    // GPU backend: no GL context attributes; SDL picks the driver (Metal/D3D/Vulkan).
+    // SP_GPU_BACKEND can force a driver name for debugging (passed to SDL_CreateGPUDevice).
+#else
 #if defined(ANDROID)
     auto context_profile_mask = SDL_GL_CONTEXT_PROFILE_ES;
     auto context_profile_minor_version = getFromEnvironment("SP_GL_MINOR", "0").toInt();
@@ -337,13 +415,18 @@ void Window::create()
         SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
         SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
     }
+#endif // SP_WITH_SDL_GPU
 
     int num_displays = 0;
     SDL_DisplayID* display_ids = SDL_GetDisplays(&num_displays);
     SDL_DisplayID target_display = num_displays > display_nr ? display_ids[display_nr] : 0;
     SDL_free(display_ids);
 
+#ifdef SP_WITH_SDL_GPU
+    int flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#else
     int flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#endif
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, "");
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, SDL_WINDOWPOS_CENTERED_DISPLAY(target_display));
@@ -373,6 +456,27 @@ void Window::create()
         SDL_SetWindowFullscreen(window, true);
     }
 
+#ifdef SP_WITH_SDL_GPU
+    {
+#if defined(DEBUG)
+        constexpr bool gpu_debug = true;
+#else
+        constexpr bool gpu_debug = false;
+#endif
+        SDL_GPUDevice* device = sp::gpu::init(gpu_debug);
+        if (!device)
+        {
+            LOG(Error, "[sp-window] Failed to create GPU device. SDL_Error: ", SDL_GetError());
+            exit(1);
+        }
+        if (!SDL_ClaimWindowForGPUDevice(device, window))
+        {
+            LOG(Error, "[sp-window] Failed to claim window for GPU device (driver: ", sp::gpu::backendName(), "). SDL_Error: ", SDL_GetError());
+            exit(1);
+        }
+        LOG(Info, "[sp-window] Window claimed for GPU device, driver: ", sp::gpu::backendName());
+    }
+#else
     if (!gl_context)
     {
         gl_context = SDL_GL_CreateContext(window);
@@ -420,6 +524,7 @@ void Window::create()
         else
             LOG(Info, "[sp-window] FSAA ", fsaa, "x enabled.");
     }
+#endif // SP_WITH_SDL_GPU
 
     setupView();
 }
