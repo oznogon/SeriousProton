@@ -206,6 +206,14 @@ endif()
 add_subdirectory(libs/basis_universal)
 
 #---------------------------------File lists-----------------------------------
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GpuShaders.cmake")
+if(WITH_SDL_GPU)
+    sp_gpu_shaders(sp_gpu_headers
+        SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/shaders"
+        OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/gpu_spv"
+        SHADERS batch_textured batch_color
+    )
+endif()
 set(source_files #All SeriousProton's objects to compile
     src/audio/source.cpp
     src/audio/sound.cpp
@@ -225,6 +233,7 @@ set(source_files #All SeriousProton's objects to compile
     src/graphics/shader.cpp
     src/graphics/opengl.cpp
     src/graphics/gpuContext.cpp
+    src/graphics/gpuShader.cpp
     src/i18n.cpp
     src/keyValueTree.cpp
     src/logging.cpp
@@ -291,6 +300,8 @@ set(source_files #All SeriousProton's objects to compile
     src/graphics/shader.h
     src/graphics/opengl.h
     src/graphics/gpuContext.h
+    src/graphics/gpuShader.h
+    src/graphics/gpuUniforms.h
     src/i18n.h
     src/keyValueTree.h
 
@@ -361,6 +372,9 @@ set(source_files #All SeriousProton's objects to compile
     cmake/glDebug.inl.in
     "${glDebug_inl}"
 )
+if(WITH_SDL_GPU)
+    list(APPEND source_files ${sp_gpu_headers})
+endif()
 
 if(STEAMSDK)
     list(APPEND source_files
@@ -411,6 +425,7 @@ add_library(seriousproton_deps INTERFACE)
 target_include_directories(seriousproton_deps
     INTERFACE
         "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src;${CMAKE_CURRENT_BINARY_DIR}/include;${FREETYPE_INCLUDE_DIRS}>"
+        "$<$<BOOL:${WITH_SDL_GPU}>:$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated/gpu_spv>>"
 )
 target_compile_features(seriousproton_deps INTERFACE cxx_std_17)
 
