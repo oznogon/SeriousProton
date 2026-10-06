@@ -45,11 +45,64 @@ if(NOT SDL3_POPULATED)
     FetchContent_MakeAvailable(SDL3)
 endif()
 
-# SDL_shadercross (runtime HLSL<->SPIRV/MSL/DXIL transpilation for the SDL3 GPU backend)
-# is intentionally NOT fetched yet: its CMake build requires system spirv_cross
-# packages or its vendored git submodules (external/SPIRV-Cross, ...), neither of
-# which a shallow FetchContent provides. It will be wired in Phase 2 (shader system);
-# see EmptyEpsilon/SDL3_GPU_MIGRATION_PLAN.md.
+# SDL_shadercross: runtime SPIRV -> MSL/DXIL transpilation for the SDL3 GPU backend
+# (Phase 2). HLSL/DXC support is OFF: only the SPIRV-Cross path is needed, and a
+# full DirectXShaderCompiler build is gigabytes. SPIRV-Cross must be populated
+# BEFORE SDL_shadercross so its targets exist and shadercross skips find_package().
+# glslangValidator (build-time GLSL -> SPIRV for .shader sources) is also built here.
+# Everything in this block is gated on WITH_SDL_GPU so default builds are unaffected.
+if(WITH_SDL_GPU)
+    set(SPIRV_CROSS_CLI OFF CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_GLSL ON CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_HLSL ON CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_MSL ON CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_CPP ON CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_REFLECT ON CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        SPIRV-Cross
+        GIT_REPOSITORY https://github.com/KhronosGroup/SPIRV-Cross
+        GIT_TAG main
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(SPIRV-Cross)
+
+    # SPIRV-Cross build-tree targets use dashes (spirv-cross-c); the installed
+    # config (and SDL_shadercross's non-vendored path) expects underscores
+    # (spirv_cross_c). Alias them so shadercross skips find_package().
+    foreach(_spv_target core glsl hlsl msl cpp reflect c)
+        if(TARGET spirv-cross-${_spv_target} AND NOT TARGET spirv_cross_${_spv_target})
+            add_library(spirv_cross_${_spv_target} ALIAS spirv-cross-${_spv_target})
+        endif()
+    endforeach()
+
+    set(SDLSHADERCROSS_DXC OFF CACHE BOOL "" FORCE)
+    set(SDLSHADERCROSS_VENDORED OFF CACHE BOOL "" FORCE)
+    set(SDLSHADERCROSS_SPIRVCROSS_SHARED OFF CACHE BOOL "" FORCE)
+    set(SDLSHADERCROSS_CLI OFF CACHE BOOL "" FORCE)
+    set(SDLSHADERCROSS_INSTALL OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        SDL_shadercross
+        GIT_REPOSITORY https://github.com/libsdl-org/SDL_shadercross
+        GIT_TAG main
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(SDL_shadercross)
+
+    set(ENABLE_GLSLANG_BINARIES ON CACHE BOOL "" FORCE)
+    set(ENABLE_SPVREMAPPER OFF CACHE BOOL "" FORCE)
+    set(ENABLE_GLSLANG_JS OFF CACHE BOOL "" FORCE)
+    set(ENABLE_HLSL OFF CACHE BOOL "" FORCE)
+    set(ENABLE_OPT OFF CACHE BOOL "" FORCE)
+    set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        glslang
+        GIT_REPOSITORY https://github.com/KhronosGroup/glslang
+        GIT_TAG main
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(glslang)
+endif()
 
 # GLM - OpenGL Mathematic library
 SET(WITH_GLM "auto" CACHE STRING "Which GLM to use (possible values are 'bundled', 'system' or 'auto')")
@@ -389,6 +442,9 @@ target_compile_options(seriousproton_deps
 )
 
 include("cmake/SteamSDK.cmake")
+if(WITH_SDL_GPU AND TARGET SDL3_shadercross::SDL3_shadercross)
+    target_link_libraries(seriousproton_deps INTERFACE SDL3_shadercross::SDL3_shadercross)
+endif()
 target_link_libraries(seriousproton_deps
     INTERFACE
         box2d glad lua SDL3::SDL3 glm::glm Threads::Threads $<$<BOOL:${WITH_SSL}>:OpenSSL::SSL> $<$<BOOL:${WITH_SSL}>:OpenSSL::Crypto> ${FREETYPE_LIBRARIES} basisu-transcoder $<BUILD_INTERFACE:steamsdk>
