@@ -31,6 +31,12 @@ bool isAvailable();
 // upload/readback work; never on the per-frame hot path).
 bool submitAndWait(SDL_GPUDevice* device, SDL_GPUCommandBuffer* commands);
 
+#ifdef SP_WITH_SDL_GPU
+// Pick a depth format supported for DEPTH_STENCIL_TARGET usage,
+// preferring 24-bit depth.
+unsigned int pickDepthFormat(SDL_GPUDevice* device);
+#endif
+
 void shutdown();
 
 } // namespace gpu

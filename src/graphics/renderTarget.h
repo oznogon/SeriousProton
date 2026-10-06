@@ -119,14 +119,28 @@ public:
 
     void finish();
 
-    // SDL3 GPU frame plumbing (Phase 4). Window::render calls beginGpuFrame
-    // around render_chain->render() so batched geometry lands in the active
-    // pass; finish()/pushClipRegion()/popClipRegion() target it. No-ops that
-    // return false without SP_WITH_SDL_GPU.
-    bool beginGpuFrame(struct SDL_GPUCommandBuffer* commands, struct SDL_GPURenderPass* pass,
-        struct SDL_GPUTexture* target_texture, glm::ivec2 target_size, unsigned int target_format);
+    // SDL3 GPU frame plumbing (Phases 4-5). Window::render pushes the scene
+    // target, begins a pass and the frame around render_chain->render();
+    // finish()/pushClipRegion()/popClipRegion() target the active pass.
+    // PostProcessor suspends to an offscreen target via the same stack.
+    // No-ops without SP_WITH_SDL_GPU.
+    static void pushGpuTarget(struct SDL_GPUTexture* color, struct SDL_GPUTexture* depth,
+        glm::ivec2 size, unsigned int format);
+    static void popGpuTarget();
+    bool beginGpuFrame(struct SDL_GPUCommandBuffer* commands, struct SDL_GPURenderPass* pass);
     void endGpuFrame();
+    // End the active pass without closing the frame (uploads split passes).
+    static void endGpuPass();
+    // Re-begin a LOAD pass on the stack-top target (restores viewport+scissor).
+    static struct SDL_GPURenderPass* resumeGpuPass();
+    // Viewport in target pixels (top-down). Reset to full target by beginGpuFrame.
+    static void setGpuViewport(int x, int y, int w, int h);
+    static struct SDL_GPUCommandBuffer* getGpuCommands();
+    static struct SDL_GPUTexture* getGpuTargetTexture();
     static void shutdownGpu(struct SDL_GPUDevice* device);
+private:
+    static void applyGpuViewportAndScissor();
+public:
 
     // Functions for using rect masks with glScissor to clip a render.
 

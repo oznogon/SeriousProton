@@ -9,18 +9,25 @@ RenderTexture::RenderTexture(glm::ivec2 size)
 {
 }
 
+// NOTE (SDL3 GPU migration): RenderTexture is GL-only. The GPU backend
+// (PostProcessor etc.) uses SDL_GPUTextures directly and never activates
+// this. All GL calls below are compiled out with SP_WITH_SDL_GPU so mere
+// construction is safe in GPU builds.
 RenderTexture::~RenderTexture()
 {
+#ifndef SP_WITH_SDL_GPU
     if (frame_buffer)
     {
         glDeleteFramebuffers(1, &frame_buffer);
         glDeleteTextures(1, &color_buffer);
         glDeleteRenderbuffers(1, &depth_buffer);
     }
+#endif
 }
 
 bool RenderTexture::create()
 {
+#ifndef SP_WITH_SDL_GPU
     if (!glad_glGenFramebuffers)
         return false;
     if (!frame_buffer)
@@ -62,16 +69,21 @@ bool RenderTexture::create()
     glBindRenderbuffer(GL_RENDERBUFFER, 0);
     glBindTexture(GL_TEXTURE_2D, 0);
     return result;
+#else
+    return false;
+#endif
 }
 
 void RenderTexture::bind()
 {
+#ifndef SP_WITH_SDL_GPU
     if (dirty)
     {
         glFlush(); //Is this needed?
         dirty = false;
     }
     glBindTexture(GL_TEXTURE_2D, color_buffer);
+#endif
 }
 
 void RenderTexture::setSize(glm::ivec2 new_size)
@@ -90,6 +102,7 @@ glm::ivec2 RenderTexture::getSize() const
 
 bool RenderTexture::activateRenderTarget()
 {
+#ifndef SP_WITH_SDL_GPU
     if (create_buffers)
     {
         create_buffers = false;
@@ -103,6 +116,9 @@ bool RenderTexture::activateRenderTarget()
     glBindFramebuffer(GL_FRAMEBUFFER, frame_buffer);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     return true;
+#else
+    return false;
+#endif
 }
 
 }//namespace sp

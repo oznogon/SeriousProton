@@ -113,5 +113,18 @@ bool submitAndWait(SDL_GPUDevice* device, SDL_GPUCommandBuffer* commands)
 #endif
 }
 
+#ifdef SP_WITH_SDL_GPU
+unsigned int pickDepthFormat(SDL_GPUDevice* device)
+{
+    if (SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_D24_UNORM,
+            SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET))
+        return static_cast<unsigned int>(SDL_GPU_TEXTUREFORMAT_D24_UNORM);
+    if (SDL_GPUTextureSupportsFormat(device, SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
+            SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET))
+        return static_cast<unsigned int>(SDL_GPU_TEXTUREFORMAT_D32_FLOAT);
+    return static_cast<unsigned int>(SDL_GPU_TEXTUREFORMAT_D16_UNORM);
+}
+#endif
+
 } // namespace gpu
 } // namespace sp

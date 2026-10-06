@@ -102,6 +102,11 @@ Window::~Window()
             SDL_ReleaseGPUTexture(device, gpu_scene_texture);
             gpu_scene_texture = nullptr;
         }
+        if (gpu_depth_texture)
+        {
+            SDL_ReleaseGPUTexture(device, gpu_depth_texture);
+            gpu_depth_texture = nullptr;
+        }
         SDL_ReleaseWindowFromGPUDevice(device, window);
         if (all_windows.size() <= 1)
         {
@@ -124,8 +129,8 @@ void Window::render()
         setMode(getMode() == Mode::Window ? Mode::Fullscreen : Mode::Window);
 
 #ifdef SP_WITH_SDL_GPU
-    // Transitional GPU path (Phase 4): the render chain draws into a scene
-    // texture which is then copied to the swapchain. 3D chains land in Phase 5.
+    // GPU scene path (Phase 5): the render chain draws into a scene
+    // texture (+ depth for 3D) which is then copied to the swapchain.
     {
         SDL_GPUDevice* device = sp::gpu::getDevice();
         SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device);
@@ -151,6 +156,8 @@ void Window::render()
             {
                 if (gpu_scene_texture)
                     SDL_ReleaseGPUTexture(device, gpu_scene_texture);
+                if (gpu_depth_texture)
+                    SDL_ReleaseGPUTexture(device, gpu_depth_texture);
                 SDL_GPUTextureCreateInfo scene_info{};
                 scene_info.type = SDL_GPU_TEXTURETYPE_2D;
                 scene_info.format = swapchain_format;
@@ -161,23 +168,43 @@ void Window::render()
                 scene_info.num_levels = 1;
                 scene_info.sample_count = SDL_GPU_SAMPLECOUNT_1;
                 gpu_scene_texture = SDL_CreateGPUTexture(device, &scene_info);
-                gpu_scene_size = pixel_size;
                 gpu_scene_format = static_cast<unsigned int>(swapchain_format);
-                if (!gpu_scene_texture)
-                    LOG(Error, "[sp-window] Scene texture creation failed: ", SDL_GetError());
+                gpu_depth_format = sp::gpu::pickDepthFormat(device);
+                SDL_GPUTextureCreateInfo depth_info{};
+                depth_info.type = SDL_GPU_TEXTURETYPE_2D;
+                depth_info.format = static_cast<SDL_GPUTextureFormat>(gpu_depth_format);
+                depth_info.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+                depth_info.width = swapchain_w;
+                depth_info.height = swapchain_h;
+                depth_info.layer_count_or_depth = 1;
+                depth_info.num_levels = 1;
+                depth_info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+                gpu_depth_texture = SDL_CreateGPUTexture(device, &depth_info);
+                gpu_scene_size = pixel_size;
+                if (!gpu_scene_texture || !gpu_depth_texture)
+                    LOG(Error, "[sp-window] Scene/depth texture creation failed: ", SDL_GetError());
             }
-            if (gpu_scene_texture)
+            if (gpu_scene_texture && gpu_depth_texture)
             {
                 SDL_GPUColorTargetInfo target{};
                 target.texture = gpu_scene_texture;
                 target.clear_color = {0.1f, 0.1f, 0.1f, 0.0f};
                 target.load_op = SDL_GPU_LOADOP_CLEAR;
                 target.store_op = SDL_GPU_STOREOP_STORE;
-                SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &target, 1, nullptr);
+                SDL_GPUDepthStencilTargetInfo depth{};
+                depth.texture = gpu_depth_texture;
+                depth.clear_depth = 1.0f;
+                depth.load_op = SDL_GPU_LOADOP_CLEAR;
+                depth.store_op = SDL_GPU_STOREOP_DONT_CARE;
+                depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
+                depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+                SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &target, 1, &depth);
 
+                sp::RenderTarget::pushGpuTarget(gpu_scene_texture, gpu_depth_texture,
+                    gpu_scene_size, gpu_scene_format);
                 // Call the first item of the rendering chain.
                 sp::RenderTarget target2d{current_virtual_size, gpu_scene_size};
-                if (target2d.beginGpuFrame(commands, pass, gpu_scene_texture, gpu_scene_size, gpu_scene_format))
+                if (target2d.beginGpuFrame(commands, pass))
                 {
                     render_chain->render(target2d);
                     target2d.endGpuFrame();
@@ -186,6 +213,7 @@ void Window::render()
                 {
                     SDL_EndGPURenderPass(pass);
                 }
+                sp::RenderTarget::popGpuTarget();
 
                 SDL_GPUCopyPass* copy_pass = SDL_BeginGPUCopyPass(commands);
                 SDL_GPUTextureLocation source{};

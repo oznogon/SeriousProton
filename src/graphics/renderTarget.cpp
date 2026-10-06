@@ -108,14 +108,19 @@ static constexpr uint32_t gpu_max_batch_indices = 65536;
 static SDL_GPUBuffer* gpu_vertex_buffer = nullptr;
 static SDL_GPUBuffer* gpu_index_buffer = nullptr;
 static SDL_GPUTransferBuffer* gpu_transfer_buffer = nullptr;
-static constexpr uint32_t gpu_transfer_size =
-    gpu_max_batch_verts * 20 + gpu_max_batch_indices * 2;
 
 // Active frame state, installed by beginGpuFrame().
 static SDL_GPUCommandBuffer* gpu_commands = nullptr;
 static SDL_GPURenderPass* gpu_pass = nullptr;
-static SDL_GPUTexture* gpu_pass_target = nullptr;
-static glm::ivec2 gpu_target_size{0};
+struct GpuTargetEntry
+{
+    SDL_GPUTexture* color = nullptr;
+    SDL_GPUTexture* depth = nullptr;
+    glm::ivec2 size{0};
+    SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_INVALID;
+};
+static std::vector<GpuTargetEntry> gpu_target_stack;
+static glm::ivec4 gpu_viewport{0}; // x, y, w, h in target pixels; w/h <= 0 means full target.
 static bool gpu_buffers_ready = false;
 
 static void releaseBatchPipelines(SDL_GPUDevice* device)
@@ -1806,7 +1811,12 @@ static bool ensureGpuResources(SDL_GPUDevice* device, SDL_GPUTextureFormat forma
         index_info.usage = SDL_GPU_BUFFERUSAGE_INDEX;
         index_info.size = gpu_max_batch_indices * static_cast<Uint32>(sizeof(uint16_t));
         gpu_index_buffer = SDL_CreateGPUBuffer(device, &index_info);
-        if (!gpu_vertex_buffer || !gpu_index_buffer)
+        SDL_GPUTransferBufferCreateInfo transfer_info{};
+        transfer_info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+        // Largest single flush plus headroom; persists until shutdownGpu.
+        transfer_info.size = 8 * 1024 * 1024;
+        gpu_transfer_buffer = SDL_CreateGPUTransferBuffer(device, &transfer_info);
+        if (!gpu_vertex_buffer || !gpu_index_buffer || !gpu_transfer_buffer)
         {
             LOG(Error, "[sp-gpu] Batch buffer creation failed: ", SDL_GetError());
             return false;
@@ -1929,10 +1939,12 @@ static void drawGpuBatch(SDL_GPUDevice* device, SDL_GPUTexture* texture, SDL_GPU
 {
     if (data.empty() || index.empty() || !gpu_commands || !texture || !sampler)
         return;
-    SDL_GPUTextureFormat format = gpu_pipeline_format;
+    if (gpu_target_stack.empty() || !gpu_target_stack.back().color)
+        return;
+    SDL_GPUTextureFormat format = gpu_target_stack.back().format;
     SDL_GPUGraphicsPipeline* pipeline =
         getBatchPipeline(device, textured, gpu_blend, topology, format);
-    if (!pipeline || !gpu_pass_target)
+    if (!pipeline)
         return;
 
     uint32_t vertex_bytes = static_cast<uint32_t>(data.size() * sizeof(RenderTarget::VertexData));
@@ -1970,7 +1982,7 @@ static void drawGpuBatch(SDL_GPUDevice* device, SDL_GPUTexture* texture, SDL_GPU
     SDL_EndGPUCopyPass(copy_pass);
 
     SDL_GPUColorTargetInfo target{};
-    target.texture = gpu_pass_target;
+    target.texture = gpu_target_stack.back().color;
     target.load_op = SDL_GPU_LOADOP_LOAD;
     target.store_op = SDL_GPU_STOREOP_STORE;
     gpu_pass = SDL_BeginGPURenderPass(gpu_commands, &target, 1, nullptr);
@@ -2234,7 +2246,8 @@ void RenderTarget::popClipRegion()
 #ifdef SP_WITH_SDL_GPU
     if (gpu_pass)
     {
-        SDL_Rect scissor{0, 0, gpu_target_size.x, gpu_target_size.y};
+        const auto& top_target = gpu_target_stack.back();
+        SDL_Rect scissor{0, 0, top_target.size.x, top_target.size.y};
         if (!clip_region_stack.empty())
         {
             const auto& top = clip_region_stack.back();
@@ -2257,35 +2270,41 @@ glm::ivec2 RenderTarget::getTextureSize(std::string_view texture)
     return getTextureInfo(texture).size;
 }
 
-bool RenderTarget::beginGpuFrame(SDL_GPUCommandBuffer* commands, SDL_GPURenderPass* pass,
-    SDL_GPUTexture* target_texture, glm::ivec2 target_size, unsigned int target_format)
+void RenderTarget::pushGpuTarget(SDL_GPUTexture* color, SDL_GPUTexture* depth,
+    glm::ivec2 size, unsigned int format)
+{
+#ifdef SP_WITH_SDL_GPU
+    gpu_target_stack.push_back({color, depth, size,
+        static_cast<SDL_GPUTextureFormat>(format)});
+#else
+    (void)color; (void)depth; (void)size; (void)format;
+#endif
+}
+
+void RenderTarget::popGpuTarget()
+{
+#ifdef SP_WITH_SDL_GPU
+    if (!gpu_target_stack.empty())
+        gpu_target_stack.pop_back();
+#endif
+}
+
+bool RenderTarget::beginGpuFrame(SDL_GPUCommandBuffer* commands, SDL_GPURenderPass* pass)
 {
 #ifdef SP_WITH_SDL_GPU
     SDL_GPUDevice* device = sp::gpu::getDevice();
-    if (!device || !commands || !pass || !target_texture)
+    if (!device || !commands || !pass || gpu_target_stack.empty())
         return false;
-    if (!ensureGpuResources(device, static_cast<SDL_GPUTextureFormat>(target_format)))
+    if (!ensureGpuResources(device, gpu_target_stack.back().format))
         return false;
-    if (!gpu_transfer_buffer)
-    {
-        SDL_GPUTransferBufferCreateInfo transfer_info{};
-        transfer_info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
-        // Sum of the largest single flush plus headroom for several flushes.
-        transfer_info.size = 8 * 1024 * 1024;
-        gpu_transfer_buffer = SDL_CreateGPUTransferBuffer(device, &transfer_info);
-        if (!gpu_transfer_buffer)
-        {
-            LOG(Error, "[sp-gpu] Batch transfer buffer creation failed: ", SDL_GetError());
-            return false;
-        }
-    }
     gpu_commands = commands;
     gpu_pass = pass;
-    gpu_pass_target = target_texture;
-    gpu_target_size = target_size;
+    // Full-target viewport + scissor until 3D/clip code narrows them.
+    gpu_viewport = glm::ivec4{0};
+    applyGpuViewportAndScissor();
     return true;
 #else
-    (void)commands; (void)pass; (void)target_texture; (void)target_size; (void)target_format;
+    (void)commands; (void)pass;
     return false;
 #endif
 }
@@ -2295,22 +2314,112 @@ void RenderTarget::endGpuFrame()
 #ifdef SP_WITH_SDL_GPU
     // Flush any pending batches into the pass, then close it. Draws may have
     // re-begun the pass (uploads split passes), so the current pass - not the
-    // caller's original - is ended here.
+    // caller's original - is ended here. The transfer buffer persists for the
+    // next frame (freed by shutdownGpu).
     finish();
-    if (gpu_transfer_buffer)
-    {
-        SDL_GPUDevice* device = sp::gpu::getDevice();
-        if (device)
-            SDL_ReleaseGPUTransferBuffer(device, gpu_transfer_buffer);
-        gpu_transfer_buffer = nullptr;
-    }
+    endGpuPass();
+    gpu_commands = nullptr;
+#endif
+}
+
+void RenderTarget::endGpuPass()
+{
+#ifdef SP_WITH_SDL_GPU
     if (gpu_pass)
     {
         SDL_EndGPURenderPass(gpu_pass);
         gpu_pass = nullptr;
     }
-    gpu_commands = nullptr;
-    gpu_pass_target = nullptr;
+#endif
+}
+
+SDL_GPURenderPass* RenderTarget::resumeGpuPass()
+{
+#ifdef SP_WITH_SDL_GPU
+    SDL_GPUDevice* device = sp::gpu::getDevice();
+    if (!device || !gpu_commands || gpu_pass || gpu_target_stack.empty())
+        return gpu_pass;
+    const auto& top = gpu_target_stack.back();
+    SDL_GPUColorTargetInfo color{};
+    color.texture = top.color;
+    color.load_op = SDL_GPU_LOADOP_LOAD;
+    color.store_op = SDL_GPU_STOREOP_STORE;
+    if (top.depth)
+    {
+        SDL_GPUDepthStencilTargetInfo depth{};
+        depth.texture = top.depth;
+        depth.load_op = SDL_GPU_LOADOP_LOAD;
+        depth.store_op = SDL_GPU_STOREOP_STORE;
+        depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
+        depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+        gpu_pass = SDL_BeginGPURenderPass(gpu_commands, &color, 1, &depth);
+    }
+    else
+    {
+        gpu_pass = SDL_BeginGPURenderPass(gpu_commands, &color, 1, nullptr);
+    }
+    if (!gpu_pass)
+    {
+        LOG(Error, "[sp-gpu] Render pass resume failed: ", SDL_GetError());
+        return nullptr;
+    }
+    applyGpuViewportAndScissor();
+    return gpu_pass;
+#else
+    return nullptr;
+#endif
+}
+
+void RenderTarget::setGpuViewport(int x, int y, int w, int h)
+{
+#ifdef SP_WITH_SDL_GPU
+    gpu_viewport = glm::ivec4{x, y, w, h};
+    applyGpuViewportAndScissor();
+#else
+    (void)x; (void)y; (void)w; (void)h;
+#endif
+}
+
+SDL_GPUCommandBuffer* RenderTarget::getGpuCommands()
+{
+#ifdef SP_WITH_SDL_GPU
+    return gpu_commands;
+#else
+    return nullptr;
+#endif
+}
+
+SDL_GPUTexture* RenderTarget::getGpuTargetTexture()
+{
+#ifdef SP_WITH_SDL_GPU
+    if (gpu_target_stack.empty())
+        return nullptr;
+    return gpu_target_stack.back().color;
+#else
+    return nullptr;
+#endif
+}
+
+void RenderTarget::applyGpuViewportAndScissor()
+{
+#ifdef SP_WITH_SDL_GPU
+    if (!gpu_pass || gpu_target_stack.empty())
+        return;
+    const auto& top = gpu_target_stack.back();
+    SDL_GPUViewport viewport{
+        static_cast<float>(gpu_viewport.z > 0 ? gpu_viewport.x : 0),
+        static_cast<float>(gpu_viewport.z > 0 ? gpu_viewport.y : 0),
+        static_cast<float>(gpu_viewport.z > 0 ? gpu_viewport.z : top.size.x),
+        static_cast<float>(gpu_viewport.z > 0 ? gpu_viewport.w : top.size.y),
+        0.0f, 1.0f};
+    SDL_SetGPUViewport(gpu_pass, &viewport);
+    SDL_Rect scissor{0, 0, top.size.x, top.size.y};
+    if (!clip_region_stack.empty())
+    {
+        const auto& clip = clip_region_stack.back();
+        scissor = SDL_Rect{clip[0], clip[1], clip[2], clip[3]};
+    }
+    SDL_SetGPUScissor(gpu_pass, &scissor);
 #endif
 }
 
@@ -2345,7 +2454,8 @@ void RenderTarget::shutdownGpu(SDL_GPUDevice* device)
     gpu_buffers_ready = false;
     gpu_commands = nullptr;
     gpu_pass = nullptr;
-    gpu_pass_target = nullptr;
+    gpu_target_stack.clear();
+    gpu_viewport = glm::ivec4{0};
 #else
     (void)device;
 #endif
