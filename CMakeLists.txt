@@ -16,6 +16,9 @@ endif()
 option(WARNING_IS_ERROR "Enable warning as errors." OFF)
 option(SHARED_SP "Build SeriousProton as a shared library, to speed up mingw linking times" OFF)
 option(WITH_SSL "Enable SSL/TLS support via OpenSSL" OFF)
+# Transitional flag for the OpenGL -> SDL3 GPU migration (see EmptyEpsilon/SDL3_GPU_MIGRATION_PLAN.md).
+# OFF keeps the existing OpenGL/glad path; ON enables the new gpuContext + SDL_shadercross runtime compile path.
+option(WITH_SDL_GPU "Enable SDL3 GPU rendering backend (transitional, off by default)" OFF)
 set(STEAMSDK "" CACHE PATH "Path to steam SDK, if not supplied steam features will not be available. Steam features are NOT required.")
 
 #
@@ -41,6 +44,12 @@ FetchContent_GetProperties(SDL3)
 if(NOT SDL3_POPULATED)
     FetchContent_MakeAvailable(SDL3)
 endif()
+
+# SDL_shadercross (runtime HLSL<->SPIRV/MSL/DXIL transpilation for the SDL3 GPU backend)
+# is intentionally NOT fetched yet: its CMake build requires system spirv_cross
+# packages or its vendored git submodules (external/SPIRV-Cross, ...), neither of
+# which a shallow FetchContent provides. It will be wired in Phase 2 (shader system);
+# see EmptyEpsilon/SDL3_GPU_MIGRATION_PLAN.md.
 
 # GLM - OpenGL Mathematic library
 SET(WITH_GLM "auto" CACHE STRING "Which GLM to use (possible values are 'bundled', 'system' or 'auto')")
@@ -162,6 +171,7 @@ set(source_files #All SeriousProton's objects to compile
     src/graphics/renderTexture.cpp
     src/graphics/shader.cpp
     src/graphics/opengl.cpp
+    src/graphics/gpuContext.cpp
     src/i18n.cpp
     src/keyValueTree.cpp
     src/logging.cpp
@@ -227,6 +237,7 @@ set(source_files #All SeriousProton's objects to compile
     src/graphics/renderTexture.h
     src/graphics/shader.h
     src/graphics/opengl.h
+    src/graphics/gpuContext.h
     src/i18n.h
     src/keyValueTree.h
 
@@ -359,6 +370,7 @@ target_compile_definitions(seriousproton_deps
     INTERFACE
         GLM_ENABLE_EXPERIMENTAL=1
         SDL_FUNCTION_POINTER_IS_VOID_POINTER=1
+        $<$<BOOL:${WITH_SDL_GPU}>:SP_WITH_SDL_GPU=1>
         $<$<BOOL:${MSVC}>:NOMINMAX;_CRT_SECURE_NO_WARNINGS>
         $<$<CONFIG:Debug>:DEBUG>
         # Windows: Backwards compatibility with Win7 SP1: https://docs.microsoft.com/en-us/cpp/porting/modifying-winver-and-win32-winnt
