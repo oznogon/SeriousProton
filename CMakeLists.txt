@@ -234,6 +234,7 @@ set(source_files #All SeriousProton's objects to compile
     src/graphics/opengl.cpp
     src/graphics/gpuContext.cpp
     src/graphics/gpuShader.cpp
+    src/graphics/gpuTexture.cpp
     src/i18n.cpp
     src/keyValueTree.cpp
     src/logging.cpp
@@ -301,6 +302,7 @@ set(source_files #All SeriousProton's objects to compile
     src/graphics/opengl.h
     src/graphics/gpuContext.h
     src/graphics/gpuShader.h
+    src/graphics/gpuTexture.h
     src/graphics/gpuUniforms.h
     src/i18n.h
     src/keyValueTree.h

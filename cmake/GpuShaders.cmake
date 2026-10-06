@@ -1,17 +1,19 @@
 # Build-time GPU shader pipeline (SDL3 GPU migration, Phase 2).
 #
 # sp_gpu_shaders(<out_headers_var> SHADERS <name>... SHADER_DIR <dir> OUTPUT_DIR <dir>
-#                [DEFINES_<name> <def>...] [ENTRY <main>] [TARGET_ENV <vulkan1.0>])
+#                [PERMS <name:DEFINE[+DEFINE...]>...] [ENTRY <main>] [TARGET_ENV <vulkan1.0>])
 #
+# PERMS lists extra define permutations, e.g. "objectShader:SPECULAR".
+# The no-define variant is always built.
 # For each <name>.shader (two-stage [vertex]/[fragment] GLSL-450 source):
 #   1. splits stages via SplitShader.cmake,
 #   2. compiles each stage to SPIRV with glslang-standalone (plus -D defines),
-#   3. embeds both stages into <OUTPUT_DIR>/gpu_spv_<name>.h (+ gpu_spv_<name>__<def>.h
-#      per define permutation listed in DEFINES_<name>).
+#   3. embeds both stages into <OUTPUT_DIR>/gpu_spv_<name>.h
+#      (gpu_spv_<name>_<PERM>.h per permutation).
 # Appends all generated headers to <out_headers_var>.
 # Requires WITH_SDL_GPU (glslang-standalone target) and python-free cmake only.
 function(sp_gpu_shaders OUT_VAR)
-    cmake_parse_arguments(ARG "" "SHADER_DIR;OUTPUT_DIR;ENTRY;TARGET_ENV" "SHADERS" ${ARGN})
+    cmake_parse_arguments(ARG "" "SHADER_DIR;OUTPUT_DIR;ENTRY;TARGET_ENV" "SHADERS;PERMS" ${ARGN})
     if(NOT ARG_SHADER_DIR OR NOT ARG_OUTPUT_DIR OR NOT ARG_SHADERS)
         message(FATAL_ERROR "sp_gpu_shaders: SHADERS, SHADER_DIR and OUTPUT_DIR are required")
     endif()
@@ -28,16 +30,20 @@ function(sp_gpu_shaders OUT_VAR)
     file(MAKE_DIRECTORY "${ARG_OUTPUT_DIR}")
     set(_headers "")
     foreach(_name IN LISTS ARG_SHADERS)
-        # Optional per-shader define sets: DEFINES_<name> is a list of
-        # semicolon-joined define groups, e.g. "SPECULAR;ILLUMINATION" for one
-        # permutation, "" for the no-define variant (always built).
-        set(_perm_lists "")
-        if(DEFINED ARG_DEFINES_${_name})
-            set(_perm_lists ${ARG_DEFINES_${_name}})
-        endif()
-
-        # Always build the no-define variant.
-        list(APPEND _perm_lists "__nodefs__")
+        # Optional per-shader define permutations from PERMS entries
+        # "<name>:DEFINE[+DEFINE...]". The no-define variant is always built.
+        set(_perm_lists "__nodefs__")
+        foreach(_perm_entry IN LISTS ARG_PERMS)
+            string(FIND "${_perm_entry}" ":" _colon)
+            if(_colon GREATER -1)
+                string(SUBSTRING "${_perm_entry}" 0 ${_colon} _perm_name)
+                if(_perm_name STREQUAL _name)
+                    math(EXPR _def_start "${_colon} + 1")
+                    string(SUBSTRING "${_perm_entry}" ${_def_start} -1 _perm_defs)
+                    list(APPEND _perm_lists "${_perm_defs}")
+                endif()
+            endif()
+        endforeach()
 
         set(_src "${ARG_SHADER_DIR}/${_name}.shader")
         foreach(_perm IN LISTS _perm_lists)

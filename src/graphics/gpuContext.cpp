@@ -93,5 +93,25 @@ void shutdown()
 #endif
 }
 
+bool submitAndWait(SDL_GPUDevice* device, SDL_GPUCommandBuffer* commands)
+{
+#ifdef SP_WITH_SDL_GPU
+    if (!device || !commands)
+        return false;
+    SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands);
+    if (!fence)
+    {
+        LOG(Error, "[sp-gpu] SDL_SubmitGPUCommandBufferAndAcquireFence failed: ", SDL_GetError());
+        return false;
+    }
+    bool ok = SDL_WaitForGPUFences(device, true, &fence, 1);
+    SDL_ReleaseGPUFence(device, fence);
+    return ok;
+#else
+    (void)device; (void)commands;
+    return false;
+#endif
+}
+
 } // namespace gpu
 } // namespace sp

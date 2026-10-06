@@ -6,6 +6,7 @@
 // See EmptyEpsilon/SDL3_GPU_MIGRATION_PLAN.md.
 
 typedef struct SDL_GPUDevice SDL_GPUDevice;
+typedef struct SDL_GPUCommandBuffer SDL_GPUCommandBuffer;
 
 namespace sp {
 namespace gpu {
@@ -25,6 +26,10 @@ const char* backendName();
 
 // True once init() has succeeded.
 bool isAvailable();
+
+// Submit a command buffer and block until it completes (for rare
+// upload/readback work; never on the per-frame hot path).
+bool submitAndWait(SDL_GPUDevice* device, SDL_GPUCommandBuffer* commands);
 
 void shutdown();
 

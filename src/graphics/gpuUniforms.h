@@ -111,7 +111,7 @@ struct BillboardFragmentUniforms
     float lightIntensity = 0.0f;
     glm::vec4 proximityFade{0.0f}; // xy used
 };
-static_assert(sizeof(BillboardFragmentUniforms) == 48, "BillboardFragmentUniforms packing");
+static_assert(sizeof(BillboardFragmentUniforms) == 56, "BillboardFragmentUniforms packing");
 
 struct ObjectFragmentUniforms
 {

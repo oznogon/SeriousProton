@@ -1,5 +1,7 @@
 #include "graphics/textureAtlas.h"
 #include "graphics/opengl.h"
+#include "graphics/gpuTexture.h"
+#include "graphics/gpuContext.h"
 #include "textureManager.h"
 #include <algorithm>
 
@@ -18,6 +20,12 @@ AtlasTexture::~AtlasTexture()
 {
     if (gl_handle)
         glDeleteTextures(1, &gl_handle);
+#ifdef SP_WITH_SDL_GPU
+    // The shared GPU device may already be gone at exit (windows + device
+    // shut down before statics); release only while it is still alive.
+    if (gpu_texture && sp::gpu::isAvailable())
+        sp::gpu::releaseTexture(sp::gpu::getDevice(), gpu_texture);
+#endif
 }
 
 void AtlasTexture::bind()
@@ -111,6 +119,42 @@ float AtlasTexture::usageRate()
         unused_texture_volume += area.size.x * area.size.y;
     return float(all_texture_volume - unused_texture_volume) / float(all_texture_volume);
 }
+
+#ifdef SP_WITH_SDL_GPU
+SDL_GPUTexture* AtlasTexture::getGpuTexture(SDL_GPUDevice* device)
+{
+    if (!device)
+        return nullptr;
+    if (!gpu_texture)
+        gpu_texture = sp::gpu::createTexture2D(device, texture_size.x, texture_size.y);
+    if (!gpu_texture)
+        return nullptr;
+
+    if (!gpu_initialized)
+    {
+        // Mirror bind(): transparent base with 1 white pixel in the {1,1}
+        // corner for drawing solid shapes.
+        std::vector<glm::u8vec4> initial_data;
+        initial_data.resize(static_cast<size_t>(texture_size.x) * static_cast<size_t>(texture_size.y), {0, 0, 0, 0});
+        initial_data.back() = {255, 255, 255, 255};
+        if (!sp::gpu::uploadTextureRGBA(device, gpu_texture, texture_size.x, texture_size.y, initial_data.data()))
+            return nullptr;
+        gpu_initialized = true;
+    }
+
+    if (!add_list.empty())
+    {
+        std::vector<sp::gpu::TextureUploadRegion> regions;
+        regions.reserve(add_list.size());
+        for (auto& add_item : add_list)
+            regions.push_back({add_item.position, add_item.image.getSize(), add_item.image.getPtr()});
+        if (!sp::gpu::uploadTextureRegions(device, gpu_texture, regions.data(), regions.size()))
+            return nullptr;
+        add_list.clear();
+    }
+    return gpu_texture;
+}
+#endif
 
 void AtlasTexture::addArea(RectInt area)
 {

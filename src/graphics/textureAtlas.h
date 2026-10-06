@@ -4,6 +4,11 @@
 #include "graphics/texture.h"
 #include "rect.h"
 
+#ifdef SP_WITH_SDL_GPU
+typedef struct SDL_GPUDevice SDL_GPUDevice;
+typedef struct SDL_GPUTexture SDL_GPUTexture;
+#endif
+
 
 namespace sp {
 
@@ -31,7 +36,13 @@ public:
     //Return between 0.0 and 1.0 to indicate how much area of this texture is already used.
     // Where 0.0 is fully empty and 1.0 is fully used (never really happens due to overhead)
     float usageRate();
-private:
+
+    // SDL3 GPU mirror of bind(): lazily creates the GPU texture and uploads
+    // pending images. Only available with SP_WITH_SDL_GPU.
+#ifdef SP_WITH_SDL_GPU
+    SDL_GPUTexture* getGpuTexture(SDL_GPUDevice* device);
+#endif
+ private:
     struct RectInt
     {
         glm::ivec2 position;
@@ -41,6 +52,11 @@ private:
 
     bool smooth;
     unsigned int gl_handle;
+
+#ifdef SP_WITH_SDL_GPU
+    SDL_GPUTexture* gpu_texture = nullptr;
+    bool gpu_initialized = false;
+#endif
 
     glm::ivec2 texture_size;
     std::vector<RectInt> available_areas;
