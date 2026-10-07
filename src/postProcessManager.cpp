@@ -22,23 +22,30 @@ struct PostGpuState
     sp::gpu::ShaderStages warp_stages;
     sp::gpu::ShaderStages glitch_stages;
     SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_INVALID;
+    SDL_GPUTextureFormat depth_format = SDL_GPU_TEXTUREFORMAT_INVALID;
     unsigned int sample_count = 1;
     SDL_GPUGraphicsPipeline* warp_pipeline = nullptr;
     SDL_GPUGraphicsPipeline* glitch_pipeline = nullptr;
     SDL_GPUBuffer* vertex_buffer = nullptr;
     SDL_GPUBuffer* index_buffer = nullptr;
+    bool vertex_uploaded = false;
 };
 PostGpuState post_gpu;
 
 bool ensurePostGpu(SDL_GPUDevice* device, SDL_GPUTextureFormat format)
 {
     unsigned int sample_count = sp::RenderTarget::getGpuSampleCount();
-    if (post_gpu.format != format || post_gpu.sample_count != sample_count)
+    SDL_GPUTextureFormat depth_format = static_cast<SDL_GPUTextureFormat>(
+        sp::RenderTarget::getGpuDepthFormat());
+    if (post_gpu.format != format || post_gpu.depth_format != depth_format
+        || post_gpu.sample_count != sample_count)
     {
         if (post_gpu.warp_pipeline) SDL_ReleaseGPUGraphicsPipeline(device, post_gpu.warp_pipeline);
         if (post_gpu.glitch_pipeline) SDL_ReleaseGPUGraphicsPipeline(device, post_gpu.glitch_pipeline);
         post_gpu.warp_pipeline = post_gpu.glitch_pipeline = nullptr;
+        post_gpu.vertex_uploaded = false;
         post_gpu.format = format;
+        post_gpu.depth_format = depth_format;
         post_gpu.sample_count = sample_count;
     }
     if (!post_gpu.warp_stages.vertex
@@ -90,6 +97,16 @@ bool ensurePostGpu(SDL_GPUDevice* device, SDL_GPUTextureFormat format)
     }
     if (!post_gpu.vertex_buffer || !post_gpu.index_buffer)
         return false;
+    if (!post_gpu.vertex_uploaded)
+    {
+        struct PostVertex { float x, y, u, v; };
+        const PostVertex vertices[4] = {
+            {-1, -1, 0, 1}, {-1, 1, 0, 0}, {1, -1, 1, 1}, {1, 1, 1, 0}};
+        if (!sp::gpu::uploadBufferDynamic(device, post_gpu.vertex_buffer, 0,
+                vertices, sizeof(vertices)))
+            return false;
+        post_gpu.vertex_uploaded = true;
+    }
 
     auto create_pipeline = [&](const sp::gpu::ShaderStages& stages) {
         SDL_GPUVertexBufferDescription vb{};
@@ -113,11 +130,10 @@ bool ensurePostGpu(SDL_GPUDevice* device, SDL_GPUTextureFormat format)
         info.depth_stencil_state.enable_depth_write = false;
         info.target_info.num_color_targets = 1;
         info.target_info.color_target_descriptions = &color;
-        unsigned int depth = sp::RenderTarget::getGpuDepthFormat();
-        if (depth)
+        if (depth_format != SDL_GPU_TEXTUREFORMAT_INVALID)
         {
             info.target_info.has_depth_stencil_target = true;
-            info.target_info.depth_stencil_format = static_cast<SDL_GPUTextureFormat>(depth);
+            info.target_info.depth_stencil_format = depth_format;
         }
         return SDL_CreateGPUGraphicsPipeline(device, &info);
     };
@@ -251,16 +267,8 @@ void PostProcessor::render(sp::RenderTarget& target)
     if (magnitude_it != uniforms.end()) amount = magnitude_it->second;
     auto delta_it = uniforms.find("u_delta");
     if (delta_it != uniforms.end()) delta = delta_it->second;
-    struct PostVertex { float x, y, u, v; };
-    const PostVertex vertices[4] = {
-        {-1, -1, 0, 0}, {-1, 1, 0, 1}, {1, -1, 1, 0}, {1, 1, 1, 1}};
-    sp::RenderTarget::endGpuPass();
-    if (!sp::gpu::uploadBufferDynamic(device, post_gpu.vertex_buffer, 0,
-            vertices, sizeof(vertices)))
-        return;
-    pass = sp::RenderTarget::resumeGpuPass();
-    if (!pass)
-        return;
+    pass = sp::RenderTarget::getGpuPass();
+    if (!pass) return;
     SDL_BindGPUGraphicsPipeline(pass, is_glitch ? post_gpu.glitch_pipeline : post_gpu.warp_pipeline);
     SDL_GPUTextureSamplerBinding binding{gpu_scene_texture, sampler};
     SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);

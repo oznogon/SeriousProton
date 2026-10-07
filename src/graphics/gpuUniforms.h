@@ -41,8 +41,12 @@ struct BillboardVertexUniforms
 {
     VertexUniforms base;
     glm::vec4 color{1.0f};
+    float rotation = 0.0f;
+    float _pad0 = 0.0f;
+    float _pad1 = 0.0f;
+    float _pad2 = 0.0f;
 };
-static_assert(sizeof(BillboardVertexUniforms) == 208, "BillboardVertexUniforms packing");
+static_assert(sizeof(BillboardVertexUniforms) == 224, "BillboardVertexUniforms packing");
 
 // shield vertex: base + shellOffset.
 struct ShieldVertexUniforms

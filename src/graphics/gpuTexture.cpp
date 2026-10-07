@@ -4,6 +4,7 @@
 #include "logging.h"
 
 #include <SDL3/SDL.h>
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
@@ -115,7 +116,9 @@ bool uploadTextureRegions(SDL_GPUDevice* device, SDL_GPUTexture* texture,
         offset += static_cast<size_t>(regions[n].size.x) * static_cast<size_t>(regions[n].size.y) * 4;
     }
     SDL_EndGPUCopyPass(pass);
-    bool ok = submitAndWait(device, commands);
+    // Texture uploads are queued before their first draw; a later command
+    // buffer on the same device observes the copy without stalling the CPU.
+    bool ok = SDL_SubmitGPUCommandBuffer(commands);
     SDL_ReleaseGPUTransferBuffer(device, transfer);
     return ok;
 #else
@@ -189,6 +192,8 @@ SDL_GPUSampler* linear_clamp = nullptr;
 SDL_GPUSampler* linear_repeat = nullptr;
 SDL_GPUSampler* nearest_clamp = nullptr;
 SDL_GPUSampler* nearest_repeat = nullptr;
+SDL_GPUTransferBuffer* dynamic_upload = nullptr;
+Uint32 dynamic_upload_capacity = 0;
 
 SDL_GPUSampler* getCachedSampler(SDL_GPUDevice* device, SDL_GPUSampler*& slot,
     SDL_GPUSamplerAddressMode address, SDL_GPUFilter filter)
@@ -299,40 +304,60 @@ bool uploadBufferDynamic(SDL_GPUDevice* device, SDL_GPUBuffer* dst,
         return false;
     // A copy pass cannot nest inside the render pass: suspend, copy, resume.
     sp::RenderTarget::endGpuPass();
-
-    SDL_GPUTransferBufferCreateInfo transfer_info{};
-    transfer_info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
-    transfer_info.size = bytes;
-    SDL_GPUTransferBuffer* transfer = SDL_CreateGPUTransferBuffer(device, &transfer_info);
-    if (!transfer)
+    if (!dynamic_upload || dynamic_upload_capacity < bytes)
     {
-        LOG(Error, "[sp-gpu] Dynamic transfer creation failed: ", SDL_GetError());
-        return false;
+        if (dynamic_upload)
+            SDL_ReleaseGPUTransferBuffer(device, dynamic_upload);
+        dynamic_upload = nullptr;
+        dynamic_upload_capacity = std::max<Uint32>(4 * 1024 * 1024, bytes);
+        SDL_GPUTransferBufferCreateInfo transfer_info{};
+        transfer_info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+        transfer_info.size = dynamic_upload_capacity;
+        dynamic_upload = SDL_CreateGPUTransferBuffer(device, &transfer_info);
+        if (!dynamic_upload)
+        {
+            dynamic_upload_capacity = 0;
+            LOG(Error, "[sp-gpu] Dynamic transfer creation failed: ", SDL_GetError());
+            return false;
+        }
     }
-    void* mapped = SDL_MapGPUTransferBuffer(device, transfer, false);
+    // cycle=true gives this CPU mapping a fresh backing region while earlier
+    // copies are in flight; a single persistent transfer object avoids an
+    // allocation and release for every billboard/particle batch.
+    void* mapped = SDL_MapGPUTransferBuffer(device, dynamic_upload, true);
     if (!mapped)
     {
         LOG(Error, "[sp-gpu] Dynamic transfer map failed: ", SDL_GetError());
-        SDL_ReleaseGPUTransferBuffer(device, transfer);
         return false;
     }
     std::memcpy(mapped, data, bytes);
-    SDL_UnmapGPUTransferBuffer(device, transfer);
+    SDL_UnmapGPUTransferBuffer(device, dynamic_upload);
 
     SDL_GPUCopyPass* copy_pass = SDL_BeginGPUCopyPass(commands);
     SDL_GPUTransferBufferLocation source{};
-    source.transfer_buffer = transfer;
+    source.transfer_buffer = dynamic_upload;
     SDL_GPUBufferRegion dest{};
     dest.buffer = dst;
     dest.offset = dst_offset;
     dest.size = bytes;
     SDL_UploadToGPUBuffer(copy_pass, &source, &dest, true);
     SDL_EndGPUCopyPass(copy_pass);
-    SDL_ReleaseGPUTransferBuffer(device, transfer);
     return sp::RenderTarget::resumeGpuPass() != nullptr;
 #else
     (void)device; (void)dst; (void)dst_offset; (void)data; (void)bytes;
     return false;
+#endif
+}
+
+void shutdownDynamicTransfers(SDL_GPUDevice* device)
+{
+#ifdef SP_WITH_SDL_GPU
+    if (device && dynamic_upload)
+        SDL_ReleaseGPUTransferBuffer(device, dynamic_upload);
+    dynamic_upload = nullptr;
+    dynamic_upload_capacity = 0;
+#else
+    (void)device;
 #endif
 }
 

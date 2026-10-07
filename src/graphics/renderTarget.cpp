@@ -28,10 +28,12 @@ namespace sp {
 static sp::Font* default_font = nullptr;
 static RenderTarget::LineDrawingMode line_drawing_mode = RenderTarget::LineDrawingMode::Quad;
 
+#ifndef SP_WITH_SDL_GPU
 static sp::Shader* shader = nullptr;
 static sp::Shader* quad_line_shader = nullptr;
 static unsigned int vertices_vbo = 0;
 static unsigned int indices_vbo = 0;
+#endif
 
 // Vertex buffers
 static std::vector<RenderTarget::VertexData> vertex_data;
@@ -91,6 +93,8 @@ static void setBatchBlend(GpuBatchBlend blend)
 // format (pipelines are format-specific).
 static SDL_GPUGraphicsPipeline* gpu_pipelines[2][3][3] = {};
 static SDL_GPUTextureFormat gpu_pipeline_format = SDL_GPU_TEXTUREFORMAT_INVALID;
+static SDL_GPUTextureFormat gpu_pipeline_depth_format = SDL_GPU_TEXTUREFORMAT_INVALID;
+static SDL_GPUSampleCount gpu_pipeline_sample_count = SDL_GPU_SAMPLECOUNT_1;
 static sp::gpu::ShaderStages gpu_textured_stages;
 static sp::gpu::ShaderStages gpu_color_stages;
 static bool gpu_shaders_compiled = false;
@@ -133,6 +137,7 @@ static void releaseBatchPipelines(SDL_GPUDevice* device)
                 }
             }
     gpu_pipeline_format = SDL_GPU_TEXTUREFORMAT_INVALID;
+    gpu_pipeline_depth_format = SDL_GPU_TEXTUREFORMAT_INVALID;
 }
 #else
 static void setBatchBlend(GpuBatchBlend blend)
@@ -1784,7 +1789,13 @@ static_assert(sizeof(RenderTarget::VertexData) == 20, "VertexData packing");
 
 static bool ensureGpuResources(SDL_GPUDevice* device, SDL_GPUTextureFormat format)
 {
-    if (gpu_buffers_ready && gpu_pipeline_format == format && gpu_shaders_compiled)
+    const SDL_GPUTextureFormat depth_format = gpu_target_stack.empty()
+        ? SDL_GPU_TEXTUREFORMAT_INVALID : gpu_target_stack.back().depth_format;
+    const SDL_GPUSampleCount sample_count = gpu_target_stack.empty()
+        ? SDL_GPU_SAMPLECOUNT_1 : gpu_target_stack.back().sample_count;
+    if (gpu_buffers_ready && gpu_pipeline_format == format
+        && gpu_pipeline_depth_format == depth_format
+        && gpu_pipeline_sample_count == sample_count && gpu_shaders_compiled)
         return true;
 
     if (!sp::gpu::initShaderCompiler())
@@ -1826,10 +1837,13 @@ static bool ensureGpuResources(SDL_GPUDevice* device, SDL_GPUTextureFormat forma
         gpu_buffers_ready = true;
     }
 
-    if (gpu_pipeline_format != format)
+    if (gpu_pipeline_format != format || gpu_pipeline_depth_format != depth_format
+        || gpu_pipeline_sample_count != sample_count)
     {
         releaseBatchPipelines(device);
         gpu_pipeline_format = format;
+        gpu_pipeline_depth_format = depth_format;
+        gpu_pipeline_sample_count = sample_count;
     }
     return true;
 }
@@ -1926,6 +1940,13 @@ static SDL_GPUGraphicsPipeline* getBatchPipeline(SDL_GPUDevice* device, bool tex
         ? SDL_GPU_SAMPLECOUNT_1 : gpu_target_stack.back().sample_count;
     info.target_info.num_color_targets = 1;
     info.target_info.color_target_descriptions = &color_target;
+    if (gpu_pipeline_depth_format != SDL_GPU_TEXTUREFORMAT_INVALID)
+    {
+        info.target_info.has_depth_stencil_target = true;
+        info.target_info.depth_stencil_format = gpu_pipeline_depth_format;
+        info.depth_stencil_state.enable_depth_test = false;
+        info.depth_stencil_state.enable_depth_write = false;
+    }
 
     slot = SDL_CreateGPUGraphicsPipeline(device, &info);
     if (!slot)
@@ -2065,12 +2086,46 @@ void RenderTarget::applyBuffer(sp::Texture* texture, std::vector<VertexData> &da
         index.clear();
         return;
     }
-    GpuBatchTopology topology = GpuBatchTopology::Triangles;
-    if (mode == 1)
-        topology = GpuBatchTopology::Lines;
-    else if (mode == 2)
-        topology = GpuBatchTopology::Points;
-    drawGpuBatch(device, gpu_texture, sampler, data, index, topology, true, virtual_size);
+    if (mode == 2)
+    {
+        // GPU point-list rasterization is driver-dependent (point size and
+        // coverage vary), while the old GL_POINTS path produced a 1-pixel
+        // point. Expand each point to a one-physical-pixel quad for stable
+        // radar sector dots and debug points across Metal/D3D/Vulkan.
+        const float half_width = physical_size.x > 0
+            ? 0.5f * virtual_size.x / static_cast<float>(physical_size.x) : 0.5f;
+        const float half_height = physical_size.y > 0
+            ? 0.5f * virtual_size.y / static_cast<float>(physical_size.y) : 0.5f;
+        constexpr size_t max_points_per_batch = (std::numeric_limits<uint16_t>::max() + 1U) / 4U;
+        for (size_t start = 0; start < data.size(); start += max_points_per_batch)
+        {
+            const size_t count = std::min(max_points_per_batch, data.size() - start);
+            std::vector<VertexData> point_quads;
+            std::vector<uint16_t> point_indices;
+            point_quads.reserve(count * 4);
+            point_indices.reserve(count * 6);
+            for (size_t n = 0; n < count; n++)
+            {
+                const auto& point = data[start + n];
+                const uint16_t base = static_cast<uint16_t>(n * 4U);
+                point_quads.push_back({point.position + glm::vec2{-half_width, -half_height}, point.color, point.uv});
+                point_quads.push_back({point.position + glm::vec2{-half_width, half_height}, point.color, point.uv});
+                point_quads.push_back({point.position + glm::vec2{half_width, -half_height}, point.color, point.uv});
+                point_quads.push_back({point.position + glm::vec2{half_width, half_height}, point.color, point.uv});
+                point_indices.insert(point_indices.end(), {
+                    base, static_cast<uint16_t>(base + 1), static_cast<uint16_t>(base + 2),
+                    static_cast<uint16_t>(base + 1), static_cast<uint16_t>(base + 3), static_cast<uint16_t>(base + 2)});
+            }
+            drawGpuBatch(device, gpu_texture, sampler, point_quads, point_indices,
+                GpuBatchTopology::Triangles, true, virtual_size);
+        }
+    }
+    else
+    {
+        GpuBatchTopology topology = mode == 1
+            ? GpuBatchTopology::Lines : GpuBatchTopology::Triangles;
+        drawGpuBatch(device, gpu_texture, sampler, data, index, topology, true, virtual_size);
+    }
     data.clear();
     index.clear();
 #else

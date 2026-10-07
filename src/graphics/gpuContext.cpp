@@ -1,5 +1,6 @@
 #include "graphics/gpuContext.h"
 #include "logging.h"
+#include "graphics/gpuTexture.h"
 
 #include <SDL3/SDL.h>
 
@@ -88,6 +89,7 @@ void shutdown()
 #ifdef SP_WITH_SDL_GPU
     if (shared_device)
     {
+        shutdownDynamicTransfers(shared_device);
         SDL_DestroyGPUDevice(shared_device);
         shared_device = nullptr;
     }

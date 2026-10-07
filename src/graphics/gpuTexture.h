@@ -56,6 +56,7 @@ void releaseSamplers(SDL_GPUDevice* device);
 // dynamic 3D geometry (spacedust, particles, client arrays).
 bool uploadBufferDynamic(SDL_GPUDevice* device, struct SDL_GPUBuffer* dst,
     unsigned int dst_offset, const void* data, unsigned int bytes);
+void shutdownDynamicTransfers(SDL_GPUDevice* device);
 
 // RAII sampled 2D texture. Move-only.
 class GpuTexture
