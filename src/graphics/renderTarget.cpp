@@ -2096,7 +2096,9 @@ void RenderTarget::applyBuffer(sp::Texture* texture, std::vector<VertexData> &da
             ? 0.5f * virtual_size.x / static_cast<float>(physical_size.x) : 0.5f;
         const float half_height = physical_size.y > 0
             ? 0.5f * virtual_size.y / static_cast<float>(physical_size.y) : 0.5f;
-        constexpr size_t max_points_per_batch = (std::numeric_limits<uint16_t>::max() + 1U) / 4U;
+        constexpr size_t max_points_by_index = gpu_max_batch_indices / 6U;
+        constexpr size_t max_points_by_vertex = (std::numeric_limits<uint16_t>::max() + 1U) / 4U;
+        constexpr size_t max_points_per_batch = std::min(max_points_by_index, max_points_by_vertex);
         for (size_t start = 0; start < data.size(); start += max_points_per_batch)
         {
             const size_t count = std::min(max_points_per_batch, data.size() - start);
