@@ -37,15 +37,19 @@ public:
     friend class Engine;
 private:
     static PVector<Window> all_windows;
+#ifndef SP_WITH_SDL_GPU
     static SDL_GLContext gl_context;
+#endif
 #ifdef SP_WITH_SDL_GPU
     // Per-window scene + depth textures the chains render into; presented by
     // copying the scene to the swapchain (also the screenshot source).
     struct SDL_GPUTexture* gpu_scene_texture = nullptr;
+    struct SDL_GPUTexture* gpu_msaa_scene_texture = nullptr;
     struct SDL_GPUTexture* gpu_depth_texture = nullptr;
     glm::ivec2 gpu_scene_size{0};
     unsigned int gpu_scene_format = 0;
     unsigned int gpu_depth_format = 0;
+    unsigned int gpu_sample_count = 0;
 #endif
 
     glm::vec2 minimal_virtual_size;

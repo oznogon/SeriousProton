@@ -7,12 +7,12 @@
 #include <windows.h>
 #endif
 
-#include "graphics/opengl.h"
 #include "graphics/gpuContext.h"
 #ifdef SP_WITH_SDL_GPU
 #include <SDL3/SDL_gpu.h>
 #include "graphics/gpuTexture.h"
 #include "graphics/renderTarget.h"
+#include "graphics/gpuShader.h"
 #endif
 #include "graphics/image.h"
 #include "resources.h"
@@ -44,7 +44,9 @@ sp::io::Keybinding screenshot_key{"SCREENSHOT"};
 }
 
 PVector<Window> Window::all_windows;
+#ifndef SP_WITH_SDL_GPU
 SDL_GLContext Window::gl_context = nullptr;
+#endif
 
 Window::Window(glm::vec2 virtual_size, Mode mode, RenderChain* render_chain, int fsaa)
 : minimal_virtual_size(virtual_size), current_virtual_size(virtual_size), render_chain(render_chain), mode(mode), fsaa(fsaa)
@@ -102,6 +104,11 @@ Window::~Window()
             SDL_ReleaseGPUTexture(device, gpu_scene_texture);
             gpu_scene_texture = nullptr;
         }
+        if (gpu_msaa_scene_texture)
+        {
+            SDL_ReleaseGPUTexture(device, gpu_msaa_scene_texture);
+            gpu_msaa_scene_texture = nullptr;
+        }
         if (gpu_depth_texture)
         {
             SDL_ReleaseGPUTexture(device, gpu_depth_texture);
@@ -111,14 +118,17 @@ Window::~Window()
         if (all_windows.size() <= 1)
         {
             sp::RenderTarget::shutdownGpu(device);
+            sp::gpu::quitShaderCompiler();
             sp::gpu::shutdown();
         }
         if (window) SDL_DestroyWindow(window);
         return;
     }
 #endif
+#ifndef SP_WITH_SDL_GPU
     if (gl_context && all_windows.size() <= 1)
         SDL_GL_DestroyContext(gl_context);
+#endif
 
     if (window) SDL_DestroyWindow(window);
 }
@@ -156,6 +166,8 @@ void Window::render()
             {
                 if (gpu_scene_texture)
                     SDL_ReleaseGPUTexture(device, gpu_scene_texture);
+                if (gpu_msaa_scene_texture)
+                    SDL_ReleaseGPUTexture(device, gpu_msaa_scene_texture);
                 if (gpu_depth_texture)
                     SDL_ReleaseGPUTexture(device, gpu_depth_texture);
                 SDL_GPUTextureCreateInfo scene_info{};
@@ -170,6 +182,27 @@ void Window::render()
                 gpu_scene_texture = SDL_CreateGPUTexture(device, &scene_info);
                 gpu_scene_format = static_cast<unsigned int>(swapchain_format);
                 gpu_depth_format = sp::gpu::pickDepthFormat(device);
+                SDL_GPUSampleCount samples = SDL_GPU_SAMPLECOUNT_1;
+                if (fsaa >= 8) samples = SDL_GPU_SAMPLECOUNT_8;
+                else if (fsaa >= 4) samples = SDL_GPU_SAMPLECOUNT_4;
+                else if (fsaa >= 2) samples = SDL_GPU_SAMPLECOUNT_2;
+                if (samples != SDL_GPU_SAMPLECOUNT_1
+                    && SDL_GPUTextureSupportsSampleCount(device, swapchain_format, samples)
+                    && SDL_GPUTextureSupportsSampleCount(device,
+                        static_cast<SDL_GPUTextureFormat>(gpu_depth_format), samples))
+                {
+                    SDL_GPUTextureCreateInfo msaa_info = scene_info;
+                    msaa_info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+                    msaa_info.sample_count = samples;
+                    gpu_msaa_scene_texture = SDL_CreateGPUTexture(device, &msaa_info);
+                    gpu_sample_count = static_cast<unsigned int>(samples);
+                }
+                else
+                {
+                    gpu_sample_count = static_cast<unsigned int>(SDL_GPU_SAMPLECOUNT_1);
+                    if (fsaa > 0)
+                        LOG(Warning, "[sp-window] FSAA ", fsaa, "x is not supported by this GPU target format.");
+                }
                 SDL_GPUTextureCreateInfo depth_info{};
                 depth_info.type = SDL_GPU_TEXTURETYPE_2D;
                 depth_info.format = static_cast<SDL_GPUTextureFormat>(gpu_depth_format);
@@ -178,19 +211,23 @@ void Window::render()
                 depth_info.height = swapchain_h;
                 depth_info.layer_count_or_depth = 1;
                 depth_info.num_levels = 1;
-                depth_info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+                depth_info.sample_count = static_cast<SDL_GPUSampleCount>(gpu_sample_count);
                 gpu_depth_texture = SDL_CreateGPUTexture(device, &depth_info);
                 gpu_scene_size = pixel_size;
                 if (!gpu_scene_texture || !gpu_depth_texture)
                     LOG(Error, "[sp-window] Scene/depth texture creation failed: ", SDL_GetError());
             }
-            if (gpu_scene_texture && gpu_depth_texture)
+            if (gpu_scene_texture && gpu_depth_texture
+                && (gpu_sample_count == SDL_GPU_SAMPLECOUNT_1 || gpu_msaa_scene_texture))
             {
                 SDL_GPUColorTargetInfo target{};
-                target.texture = gpu_scene_texture;
+                target.texture = gpu_msaa_scene_texture ? gpu_msaa_scene_texture : gpu_scene_texture;
                 target.clear_color = {0.1f, 0.1f, 0.1f, 0.0f};
                 target.load_op = SDL_GPU_LOADOP_CLEAR;
-                target.store_op = SDL_GPU_STOREOP_STORE;
+                target.store_op = gpu_msaa_scene_texture
+                    ? SDL_GPU_STOREOP_RESOLVE_AND_STORE : SDL_GPU_STOREOP_STORE;
+                if (gpu_msaa_scene_texture)
+                    target.resolve_texture = gpu_scene_texture;
                 SDL_GPUDepthStencilTargetInfo depth{};
                 depth.texture = gpu_depth_texture;
                 depth.clear_depth = 1.0f;
@@ -200,8 +237,9 @@ void Window::render()
                 depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
                 SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &target, 1, &depth);
 
-                sp::RenderTarget::pushGpuTarget(gpu_scene_texture, gpu_depth_texture,
-                    gpu_scene_size, gpu_scene_format, gpu_depth_format);
+                sp::RenderTarget::pushGpuTarget(target.texture, gpu_depth_texture,
+                    gpu_scene_size, gpu_scene_format, gpu_depth_format, gpu_sample_count,
+                    gpu_msaa_scene_texture ? gpu_scene_texture : nullptr);
                 // Call the first item of the rendering chain.
                 sp::RenderTarget target2d{current_virtual_size, gpu_scene_size};
                 if (target2d.beginGpuFrame(commands, pass))
@@ -288,6 +326,13 @@ void Window::saveAllScreenshotsToFile()
         {
             LOG(Error, "[sp-window] Failed to download scene texture for screenshot.");
             continue;
+        }
+        auto format = static_cast<SDL_GPUTextureFormat>(w->gpu_scene_format);
+        if (format == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM
+            || format == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB)
+        {
+            for (auto& pixel : *pixels)
+                std::swap(pixel.r, pixel.b);
         }
 
         char filename[80];

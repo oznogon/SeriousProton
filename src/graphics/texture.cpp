@@ -1,5 +1,4 @@
 #include "graphics/texture.h"
-#include "graphics/opengl.h"
 #include "graphics/gpuTexture.h"
 #include "graphics/gpuContext.h"
 
@@ -10,12 +9,14 @@ namespace sp {
 Texture::Texture() = default;
 Texture::~Texture() = default;
 
+#ifndef SP_WITH_SDL_GPU
 void BasicTexture::setRepeatedBindless(bool repeated)
 {
     SDL_assert(handle != 0);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, repeated ? GL_REPEAT : GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, repeated ? GL_REPEAT : GL_CLAMP_TO_EDGE);
 }
+#endif
 
 void BasicTexture::setRepeated(bool repeated)
 {
@@ -29,12 +30,14 @@ void BasicTexture::setRepeated(bool repeated)
 #endif
 }
 
+#ifndef SP_WITH_SDL_GPU
 void BasicTexture::setSmoothBindless(bool smooth)
 {
     SDL_assert(handle != 0);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, smooth ? GL_LINEAR : GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, smooth ? GL_LINEAR : GL_NEAREST);
 }
+#endif
 
 void BasicTexture::setSmooth(bool smooth)
 {
@@ -55,7 +58,7 @@ BasicTexture::BasicTexture(const glm::uvec2& size, uint32_t native_format, const
 #ifdef SP_WITH_SDL_GPU
     // No GL context exists in GPU builds; upload the RGBA mirror instead.
     // Compressed sources have no GPU mirror (GPU builds decode via toImage).
-    if (native_format == GL_RGBA)
+    if (native_format == 0)
         uploadGpuMirror(size, pixels);
 #else
     glGenTextures(1, &handle);
@@ -97,7 +100,11 @@ BasicTexture::BasicTexture(const glm::uvec2& size, const std::vector<uint8_t>& p
 
 
 BasicTexture::BasicTexture(const Image& image)
+#ifdef SP_WITH_SDL_GPU
+    :BasicTexture(image.getSize(), 0, image.getPtr(), 0)
+#else
     :BasicTexture(image.getSize(), GL_RGBA, image.getPtr(), 0)
+#endif
 {
 }
 
@@ -150,6 +157,8 @@ BasicTexture& BasicTexture::operator =(BasicTexture&& other)
 
 void BasicTexture::bind()
 {
+#ifndef SP_WITH_SDL_GPU
     glBindTexture(GL_TEXTURE_2D, handle);
+#endif
 }
 } // namespace sp

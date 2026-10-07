@@ -12,10 +12,10 @@
 #pragma GCC diagnostic pop
 #endif//__GNUC__
 
-#include "graphics/opengl.h"
 #include "graphics/texture.h"
 
 namespace {
+#ifndef SP_WITH_SDL_GPU
     constexpr GLenum basistFormatCast(basist::transcoder_texture_format format)
     {
         // https://github.com/BinomialLLC/basis_universal/wiki/OpenGL-texture-format-enums-table
@@ -61,6 +61,7 @@ namespace {
             return GL_RGBA;
         }
     }
+#endif
 }
 
 namespace sp {
@@ -153,6 +154,11 @@ namespace sp {
         {
             using format_t = basist::transcoder_texture_format;
 
+#ifdef SP_WITH_SDL_GPU
+            (void)tex_format;
+            return format_t::cTFRGBA32;
+#else
+
             const std::array possible_formats{
                 // ASTC
                 std::tuple{GLAD_GL_KHR_texture_compression_astc_ldr, format_t::cTFASTC_4x4_RGBA},
@@ -173,11 +179,17 @@ namespace sp {
             }
 
             return format_t::cTFRGBA32;
+#endif
         }
 
         static basist::transcoder_texture_format getBestFormatOpaque(basist::basis_tex_format tex_format)
         {
             using format_t = basist::transcoder_texture_format;
+
+#ifdef SP_WITH_SDL_GPU
+            (void)tex_format;
+            return format_t::cTFRGBA32;
+#else
 
             const std::array possible_formats{
                 // ASTC
@@ -201,6 +213,7 @@ namespace sp {
             }
 
             return format_t::cTFRGBA32;
+#endif
         }
 
         Details()
@@ -241,6 +254,11 @@ namespace sp {
 
     std::unique_ptr<BasicTexture> KTX2Texture::toTexture(uint32_t mip_level)
     {
+#ifdef SP_WITH_SDL_GPU
+        if (auto image = toImage(mip_level); image.has_value())
+            return std::make_unique<BasicTexture>(image.value());
+        return {};
+#else
         if (!details)
             return {};
 
@@ -248,6 +266,7 @@ namespace sp {
             return std::make_unique<BasicTexture>(details->getNativeSize(mip_level), std::move(pixels), getNativeFormat());
 
         return {};
+#endif
     }
 
     std::vector<uint8_t> KTX2Texture::toNative(uint32_t mip_level)
@@ -270,7 +289,11 @@ namespace sp {
 
     uint32_t KTX2Texture::getNativeFormat() const
     {
+#ifdef SP_WITH_SDL_GPU
+        return 0;
+#else
         return details ? basistFormatCast(details->getBestFormat()) : GL_NONE;
+#endif
     }
 
     uint32_t KTX2Texture::getMipCount() const

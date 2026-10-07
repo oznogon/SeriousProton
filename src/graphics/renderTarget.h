@@ -125,7 +125,8 @@ public:
     // PostProcessor suspends to an offscreen target via the same stack.
     // No-ops without SP_WITH_SDL_GPU.
     static void pushGpuTarget(struct SDL_GPUTexture* color, struct SDL_GPUTexture* depth,
-        glm::ivec2 size, unsigned int format, unsigned int depth_format);
+        glm::ivec2 size, unsigned int format, unsigned int depth_format,
+        unsigned int sample_count = 0, struct SDL_GPUTexture* resolve_texture = nullptr);
     static void popGpuTarget();
     bool beginGpuFrame(struct SDL_GPUCommandBuffer* commands, struct SDL_GPURenderPass* pass);
     void endGpuFrame();
@@ -135,10 +136,13 @@ public:
     static struct SDL_GPURenderPass* resumeGpuPass();
     // Viewport in target pixels (top-down). Reset to full target by beginGpuFrame.
     static void setGpuViewport(int x, int y, int w, int h);
+    static void clearGpuDepthRect(int x, int y, int w, int h);
     static struct SDL_GPUCommandBuffer* getGpuCommands();
+    static struct SDL_GPURenderPass* getGpuPass();
     static struct SDL_GPUTexture* getGpuTargetTexture();
     static unsigned int getGpuTargetFormat();
     static unsigned int getGpuDepthFormat();
+    static unsigned int getGpuSampleCount();
     static void shutdownGpu(struct SDL_GPUDevice* device);
 private:
     static void applyGpuViewportAndScissor();

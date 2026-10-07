@@ -7,6 +7,10 @@
 #include "Renderable.h"
 #include <glm/vec2.hpp>
 
+#ifdef SP_WITH_SDL_GPU
+struct SDL_GPUTexture;
+#endif
+
 class PostProcessor : public RenderChain
 {
 private:
@@ -19,11 +23,19 @@ private:
 
     unsigned int vertices_vbo = 0;
     unsigned int indices_vbo = 0;
+#ifdef SP_WITH_SDL_GPU
+    SDL_GPUTexture* gpu_scene_texture = nullptr;
+    SDL_GPUTexture* gpu_depth_texture = nullptr;
+    glm::ivec2 gpu_scene_size{0};
+    unsigned int gpu_scene_format = 0;
+    unsigned int gpu_depth_format = 0;
+    string gpu_shadername;
+#endif
 public:
     bool enabled;
 
     PostProcessor(string shadername, RenderChain* chain);
-    virtual ~PostProcessor() {}
+    virtual ~PostProcessor();
 
     virtual void render(sp::RenderTarget& target) override;
 

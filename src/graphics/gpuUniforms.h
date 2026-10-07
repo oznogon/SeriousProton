@@ -109,9 +109,11 @@ struct BillboardFragmentUniforms
     glm::vec4 fogColor{0.0f};
     float fogDistance = 0.0f;
     float lightIntensity = 0.0f;
+    float _pad0 = 0.0f;
+    float _pad1 = 0.0f;
     glm::vec4 proximityFade{0.0f}; // xy used
 };
-static_assert(sizeof(BillboardFragmentUniforms) == 56, "BillboardFragmentUniforms packing");
+static_assert(sizeof(BillboardFragmentUniforms) == 64, "BillboardFragmentUniforms packing");
 
 struct ObjectFragmentUniforms
 {

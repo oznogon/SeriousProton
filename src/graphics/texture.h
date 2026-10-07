@@ -61,6 +61,23 @@ private:
 #endif
 };
 
+#ifdef SP_WITH_SDL_GPU
+// Non-owning adapter for a GPU texture owned by an offscreen target. This lets
+// RenderTarget's normal texture batching render it without GL handles.
+class GpuTextureReference final : public Texture
+{
+public:
+    explicit GpuTextureReference(SDL_GPUTexture* texture, glm::ivec2 size)
+        : texture(texture), size(size) {}
+    void bind() override {}
+    SDL_GPUTexture* getGpuTexture() const { return texture; }
+    glm::ivec2 getGpuSize() const { return size; }
+private:
+    SDL_GPUTexture* texture = nullptr;
+    glm::ivec2 size{0};
+};
+#endif
+
 }
 
 #endif//SP_GRAPHICS_TEXTURE_H

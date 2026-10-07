@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.11 FATAL_ERROR)
+cmake_minimum_required(VERSION 3.22 FATAL_ERROR)
 project(SeriousProton LANGUAGES C CXX)
 
 set(CMAKE_MODULE_PATH
@@ -16,9 +16,8 @@ endif()
 option(WARNING_IS_ERROR "Enable warning as errors." OFF)
 option(SHARED_SP "Build SeriousProton as a shared library, to speed up mingw linking times" OFF)
 option(WITH_SSL "Enable SSL/TLS support via OpenSSL" OFF)
-# Transitional flag for the OpenGL -> SDL3 GPU migration (see EmptyEpsilon/SDL3_GPU_MIGRATION_PLAN.md).
-# OFF keeps the existing OpenGL/glad path; ON enables the new gpuContext + SDL_shadercross runtime compile path.
-option(WITH_SDL_GPU "Enable SDL3 GPU rendering backend (transitional, off by default)" OFF)
+# SDL3 GPU is the sole renderer (OpenGL context creation has been removed).
+set(WITH_SDL_GPU ON)
 set(STEAMSDK "" CACHE PATH "Path to steam SDK, if not supplied steam features will not be available. Steam features are NOT required.")
 
 #
@@ -102,6 +101,21 @@ if(WITH_SDL_GPU)
         GIT_SHALLOW TRUE
     )
     FetchContent_MakeAvailable(glslang)
+
+    # SPIRV-Cross uses a C ABI over C++ objects with deliberate downcasts in
+    # its wrapper layer; UBSan's vptr check reports those boundary casts even
+    # though the runtime shader compiler is otherwise valid. Keep sanitizer
+    # coverage on EmptyEpsilon/SeriousProton, but turn off undefined-behavior
+    # instrumentation for this third-party compiler dependency.
+    if(WITH_UBSAN AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        foreach(_target spirv-cross-core spirv-cross-glsl spirv-cross-hlsl
+                spirv-cross-msl spirv-cross-cpp spirv-cross-reflect spirv-cross-c
+                SDL3_shadercross-shared SDL3_shadercross-static)
+            if(TARGET ${_target})
+                target_compile_options(${_target} PRIVATE -fno-sanitize=undefined)
+            endif()
+        endforeach()
+    endif()
 endif()
 
 # GLM - OpenGL Mathematic library
@@ -146,21 +160,6 @@ else()
 endif()
 
 add_subdirectory(libs/box2d)
-add_subdirectory(libs/glad)
-
-# See cmake/GenerateGlDebug.cmake for details.
-get_target_property(glad_source_dir glad SOURCE_DIR)
-set(glDebug_inl "${CMAKE_CURRENT_BINARY_DIR}/include/graphics/glDebug.inl")
-add_custom_command(
-    OUTPUT "${glDebug_inl}"
-    COMMAND ${CMAKE_COMMAND} -Dglad_h="${glad_source_dir}/glad/glad.h" -DglDebug_inl="${glDebug_inl}" -P cmake/GenerateGlDebug.cmake
-    MAIN_DEPENDENCY "${glad_source_dir}/glad/glad.h"
-    DEPENDS cmake/glDebug.inl.in cmake/GenerateGlDebug.cmake
-    COMMENT "Generating glDebug.inl"
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-)
-
-set_source_files_properties("${glDebug_inl}" PROPERTIES GENERATED TRUE)
 
 add_subdirectory(libs/lua)
 
@@ -211,7 +210,7 @@ if(WITH_SDL_GPU)
     sp_gpu_shaders(sp_gpu_headers
         SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/shaders"
         OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/gpu_spv"
-        SHADERS batch_textured batch_color
+        SHADERS batch_textured batch_color post_warp post_glitch
     )
 endif()
 set(source_files #All SeriousProton's objects to compile
@@ -230,8 +229,6 @@ set(source_files #All SeriousProton's objects to compile
     src/graphics/texture.cpp
     src/graphics/textureAtlas.cpp
     src/graphics/renderTexture.cpp
-    src/graphics/shader.cpp
-    src/graphics/opengl.cpp
     src/graphics/gpuContext.cpp
     src/graphics/gpuShader.cpp
     src/graphics/gpuTexture.cpp
@@ -299,7 +296,6 @@ set(source_files #All SeriousProton's objects to compile
     src/graphics/textureAtlas.h
     src/graphics/renderTexture.h
     src/graphics/shader.h
-    src/graphics/opengl.h
     src/graphics/gpuContext.h
     src/graphics/gpuShader.h
     src/graphics/gpuTexture.h
@@ -371,11 +367,10 @@ set(source_files #All SeriousProton's objects to compile
     src/multiplayer/collision.h
     src/multiplayer/collision.cpp
 
-    cmake/glDebug.inl.in
-    "${glDebug_inl}"
 )
 if(WITH_SDL_GPU)
     list(APPEND source_files ${sp_gpu_headers})
+    list(APPEND source_files src/graphics/shaderGpu.cpp)
 endif()
 
 if(STEAMSDK)
@@ -440,7 +435,7 @@ target_compile_definitions(seriousproton_deps
     INTERFACE
         GLM_ENABLE_EXPERIMENTAL=1
         SDL_FUNCTION_POINTER_IS_VOID_POINTER=1
-        $<$<BOOL:${WITH_SDL_GPU}>:SP_WITH_SDL_GPU=1>
+        SP_WITH_SDL_GPU=1
         $<$<BOOL:${MSVC}>:NOMINMAX;_CRT_SECURE_NO_WARNINGS>
         $<$<CONFIG:Debug>:DEBUG>
         # Windows: Backwards compatibility with Win7 SP1: https://docs.microsoft.com/en-us/cpp/porting/modifying-winver-and-win32-winnt
@@ -464,7 +459,7 @@ if(WITH_SDL_GPU AND TARGET SDL3_shadercross::SDL3_shadercross)
 endif()
 target_link_libraries(seriousproton_deps
     INTERFACE
-        box2d glad lua SDL3::SDL3 glm::glm Threads::Threads $<$<BOOL:${WITH_SSL}>:OpenSSL::SSL> $<$<BOOL:${WITH_SSL}>:OpenSSL::Crypto> ${FREETYPE_LIBRARIES} basisu-transcoder $<BUILD_INTERFACE:steamsdk>
+        box2d lua SDL3::SDL3 glm::glm Threads::Threads $<$<BOOL:${WITH_SSL}>:OpenSSL::SSL> $<$<BOOL:${WITH_SSL}>:OpenSSL::Crypto> ${FREETYPE_LIBRARIES} basisu-transcoder $<BUILD_INTERFACE:steamsdk>
         $<$<BOOL:${WIN32}>:wsock32 ws2_32 crypt32 iphlpapi>
         # LTO flag must be on the linker's list as well.
         "$<$<AND:$<BOOL:${CMAKE_COMPILER_IS_GNUCC}>,$<OR:$<CONFIG:RelWithDebInfo>,$<CONFIG:Release>>>:-flto=auto>"

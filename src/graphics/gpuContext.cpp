@@ -65,6 +65,7 @@ SDL_GPUDevice* init(bool debug_mode)
     // (Metal/MSL, D3D DXIL, Vulkan SPIRV) for the current platform.
     SDL_GPUShaderFormat formats =
         SDL_GPU_SHADERFORMAT_SPIRV |
+        SDL_GPU_SHADERFORMAT_DXBC |
         SDL_GPU_SHADERFORMAT_DXIL |
         SDL_GPU_SHADERFORMAT_MSL;
     shared_device = SDL_CreateGPUDevice(formats, debug_mode, nullptr);

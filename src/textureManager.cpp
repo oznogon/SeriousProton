@@ -56,9 +56,16 @@ sp::Texture* TextureManager::loadTexture(const string& name)
     {
         if (ktxtexture.loadFromStream(stream))
         {
+#ifdef SP_WITH_SDL_GPU
+            if (auto image = ktxtexture.toImage(std::min(getBaseMipLevel(), ktxtexture.getMipCount() - 1)); image.has_value())
+                texture = std::make_unique<sp::BasicTexture>(image.value());
+            else
+                LOG(Warning, "[sp-ktx2]: ", name, " failed to decode into RGBA image.");
+#else
             texture = ktxtexture.toTexture(std::min(getBaseMipLevel(), ktxtexture.getMipCount() - 1));
             if (!texture)
                 LOG(Warning, "[sp-ktx2]: ", name, " failed to load into texture.");
+#endif
         }
         else
             LOG(Warning, "[sp-ktx2]: ", name, " failed to read stream.");

@@ -1,5 +1,4 @@
 #include <graphics/renderTexture.h>
-#include <graphics/opengl.h>
 
 
 namespace sp {

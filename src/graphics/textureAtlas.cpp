@@ -1,5 +1,4 @@
 #include "graphics/textureAtlas.h"
-#include "graphics/opengl.h"
 #include "graphics/gpuTexture.h"
 #include "graphics/gpuContext.h"
 #include "textureManager.h"
@@ -18,8 +17,10 @@ AtlasTexture::AtlasTexture(glm::ivec2 size)
 
 AtlasTexture::~AtlasTexture()
 {
+#ifndef SP_WITH_SDL_GPU
     if (gl_handle)
         glDeleteTextures(1, &gl_handle);
+#endif
 #ifdef SP_WITH_SDL_GPU
     // The shared GPU device may already be gone at exit (windows + device
     // shut down before statics); release only while it is still alive.
@@ -30,6 +31,7 @@ AtlasTexture::~AtlasTexture()
 
 void AtlasTexture::bind()
 {
+#ifndef SP_WITH_SDL_GPU
     if (gl_handle == 0)
     {
         glGenTextures(1, &gl_handle);
@@ -58,6 +60,7 @@ void AtlasTexture::bind()
 
         add_list.clear();
     }
+#endif
 }
 
 bool AtlasTexture::canAdd(const Image& image, int margin)

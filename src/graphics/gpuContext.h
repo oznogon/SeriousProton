@@ -1,9 +1,8 @@
 #pragma once
 
 // Transitional SDL3 GPU device wrapper (Phase 0 of the OpenGL -> SDL3 GPU migration).
-// The existing OpenGL/glad path remains the default; this module is only active
-// when built with -DWITH_SDL_GPU=ON (defines SP_WITH_SDL_GPU=1).
-// See EmptyEpsilon/SDL3_GPU_MIGRATION_PLAN.md.
+// This is the process-wide SDL3 GPU device wrapper. See
+// EmptyEpsilon/SDL3_GPU_MIGRATION_PLAN.md for architecture and progress.
 
 typedef struct SDL_GPUDevice SDL_GPUDevice;
 typedef struct SDL_GPUCommandBuffer SDL_GPUCommandBuffer;
@@ -15,7 +14,7 @@ namespace gpu {
 bool isEnabled();
 
 // Create (or return) the shared GPU device. Returns nullptr on failure
-// or when built without SP_WITH_SDL_GPU.
+// or when SDL video/device initialization has failed.
 SDL_GPUDevice* init(bool debug_mode);
 
 // Current shared device, or nullptr if not initialized / unavailable.
