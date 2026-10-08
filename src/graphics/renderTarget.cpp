@@ -12,6 +12,8 @@
 #include "graphics/gpuTexture.h"
 #include "graphics/gpuUniforms.h"
 #include "graphics/gpuContext.h"
+#include "graphics/image.h"
+#include "resources.h"
 #include <SDL3/SDL_gpu.h>
 #include "gpu_spv_batch_textured.h"
 #include "gpu_spv_batch_color.h"
@@ -48,6 +50,8 @@ static std::vector<RenderTarget::VertexData> points_vertex_data;
 static std::vector<uint16_t> points_index_data;
 
 static std::vector<std::array<int, 4>> clip_region_stack;
+struct CircularClip { glm::vec2 center; float radius; };
+static std::vector<CircularClip> circular_clip_stack;
 // Anti-aliased quad line buffers
 static std::vector<RenderTarget::VertexData> quad_lines_vertex_data;
 static std::vector<uint16_t> quad_lines_index_data;
@@ -123,6 +127,31 @@ struct GpuTargetEntry
 static std::vector<GpuTargetEntry> gpu_target_stack;
 static glm::ivec4 gpu_viewport{0}; // x, y, w, h in target pixels; w/h <= 0 means full target.
 static bool gpu_buffers_ready = false;
+static SDL_GPUTexture* gpu_radar_cutoff_texture = nullptr;
+
+static bool ensureRadarCutoffTexture(SDL_GPUDevice* device)
+{
+    if (gpu_radar_cutoff_texture)
+        return true;
+    auto stream = getResourceStream("gui/radarCutoff.png");
+    sp::Image image;
+    if (!stream || !image.loadFromStream(stream))
+    {
+        LOG(Warning, "[sp-gpu] Failed to load gui/radarCutoff.png; using geometric circular clip.");
+        return false;
+    }
+    gpu_radar_cutoff_texture = sp::gpu::createTexture2D(device, image.getSize().x, image.getSize().y);
+    if (!gpu_radar_cutoff_texture
+        || !sp::gpu::uploadTextureRGBA(device, gpu_radar_cutoff_texture,
+            image.getSize().x, image.getSize().y, image.getPtr()))
+    {
+        if (gpu_radar_cutoff_texture)
+            sp::gpu::releaseTexture(device, gpu_radar_cutoff_texture);
+        gpu_radar_cutoff_texture = nullptr;
+        return false;
+    }
+    return true;
+}
 
 static void releaseBatchPipelines(SDL_GPUDevice* device)
 {
@@ -2013,13 +2042,38 @@ static void drawGpuBatch(SDL_GPUDevice* device, SDL_GPUTexture* texture, SDL_GPU
     uniforms.proj = {2.0f / virtual_size.x, -2.0f / virtual_size.y, -1.0f, 1.0f};
     SDL_PushGPUVertexUniformData(gpu_commands, 0, &uniforms, sizeof(uniforms));
 
-    SDL_GPUTextureSamplerBinding sampler_binding{texture, sampler};
-    SDL_BindGPUFragmentSamplers(gpu_pass, 0, &sampler_binding, 1);
+    SDL_GPUTextureSamplerBinding sampler_bindings[2]{};
+    sampler_bindings[0] = {texture, sampler};
+    if (textured)
+    {
+        SDL_GPUTexture* mask = circular_clip_stack.empty()
+            ? texture : (gpu_radar_cutoff_texture ? gpu_radar_cutoff_texture : texture);
+        sampler_bindings[1] = {mask, circular_clip_stack.empty()
+            ? sampler : sp::gpu::linearClampSampler(device)};
+        SDL_BindGPUFragmentSamplers(gpu_pass, 0, sampler_bindings, 2);
+    }
+    else
+    {
+        sampler_bindings[0] = {
+            circular_clip_stack.empty() || !gpu_radar_cutoff_texture
+                ? texture : gpu_radar_cutoff_texture,
+            circular_clip_stack.empty() || !gpu_radar_cutoff_texture
+                ? sampler : sp::gpu::linearClampSampler(device)};
+        SDL_BindGPUFragmentSamplers(gpu_pass, 0, sampler_bindings, 1);
+    }
     SDL_BindGPUGraphicsPipeline(gpu_pass, pipeline);
     SDL_GPUBufferBinding vertex_binding{gpu_vertex_buffer, 0};
     SDL_BindGPUVertexBuffers(gpu_pass, 0, &vertex_binding, 1);
     SDL_GPUBufferBinding index_binding{gpu_index_buffer, 0};
     SDL_BindGPUIndexBuffer(gpu_pass, &index_binding, SDL_GPU_INDEXELEMENTSIZE_16BIT);
+    glm::vec4 circle_clip{0.0f};
+    if (!circular_clip_stack.empty())
+    {
+        circle_clip = glm::vec4(circular_clip_stack.back().center,
+            circular_clip_stack.back().radius,
+            gpu_radar_cutoff_texture ? 1.0f : -1.0f);
+    }
+    SDL_PushGPUFragmentUniformData(gpu_commands, 0, &circle_clip, sizeof(circle_clip));
     SDL_DrawGPUIndexedPrimitives(gpu_pass, static_cast<Uint32>(index.size()), 1, 0, 0, 0);
 }
 
@@ -2319,6 +2373,27 @@ void RenderTarget::popClipRegion()
 #endif
 }
 
+void RenderTarget::pushCircularClip(glm::vec2 virtual_center, float virtual_radius)
+{
+    finish();
+#ifdef SP_WITH_SDL_GPU
+    if (auto* device = sp::gpu::getDevice())
+        ensureRadarCutoffTexture(device);
+    circular_clip_stack.push_back({virtual_center, std::max(0.0f, virtual_radius)});
+#else
+    (void)virtual_center; (void)virtual_radius;
+#endif
+}
+
+void RenderTarget::popCircularClip()
+{
+    finish();
+#ifdef SP_WITH_SDL_GPU
+    if (!circular_clip_stack.empty())
+        circular_clip_stack.pop_back();
+#endif
+}
+
 glm::ivec2 RenderTarget::getTextureSize(std::string_view texture)
 {
     return getTextureInfo(texture).size;
@@ -2587,12 +2662,19 @@ void RenderTarget::shutdownGpu(SDL_GPUDevice* device)
         sp::gpu::releaseShaderStages(device, gpu_color_stages);
         gpu_shaders_compiled = false;
     }
+    if (gpu_radar_cutoff_texture)
+    {
+        SDL_ReleaseGPUTexture(device, gpu_radar_cutoff_texture);
+        gpu_radar_cutoff_texture = nullptr;
+    }
     sp::gpu::releaseSamplers(device);
     gpu_buffers_ready = false;
     gpu_commands = nullptr;
     gpu_pass = nullptr;
     gpu_target_stack.clear();
     gpu_viewport = glm::ivec4{0};
+    clip_region_stack.clear();
+    circular_clip_stack.clear();
 #else
     (void)device;
 #endif

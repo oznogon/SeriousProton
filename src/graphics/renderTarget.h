@@ -154,6 +154,10 @@ public:
     void pushClipRegion(sp::Rect virtual_rect);
     // Remove a nested rect from the clip region.
     void popClipRegion();
+    // GPU-only per-fragment circular clip in virtual coordinates. Unlike an
+    // overlay mask, this leaves the pixels outside the circle untouched.
+    void pushCircularClip(glm::vec2 virtual_center, float virtual_radius);
+    void popCircularClip();
 
     struct VertexData
     {
