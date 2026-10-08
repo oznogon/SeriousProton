@@ -6,8 +6,6 @@
 
 #include "graphics/textureAtlas.h"
 #include "graphics/ktx2texture.h"
-#include "graphics/shader.h"
-#ifdef SP_WITH_SDL_GPU
 #include "graphics/gpuShader.h"
 #include "graphics/gpuTexture.h"
 #include "graphics/gpuUniforms.h"
@@ -17,7 +15,6 @@
 #include <SDL3/SDL_gpu.h>
 #include "gpu_spv_batch_textured.h"
 #include "gpu_spv_batch_color.h"
-#endif
 
 #include <glm/gtc/type_ptr.hpp>
 #include <variant>
@@ -30,18 +27,11 @@ namespace sp {
 static sp::Font* default_font = nullptr;
 static RenderTarget::LineDrawingMode line_drawing_mode = RenderTarget::LineDrawingMode::Quad;
 
-#ifndef SP_WITH_SDL_GPU
-static sp::Shader* shader = nullptr;
-static sp::Shader* quad_line_shader = nullptr;
-static unsigned int vertices_vbo = 0;
-static unsigned int indices_vbo = 0;
-#endif
-
 // Vertex buffers
 static std::vector<RenderTarget::VertexData> vertex_data;
 static std::vector<uint16_t> index_data;
 
-// GL lines buffers
+// Line buffers
 static std::vector<RenderTarget::VertexData> lines_vertex_data;
 static std::vector<uint16_t> lines_index_data;
 
@@ -82,7 +72,6 @@ static std::unordered_map<sp::Font*, std::unordered_map<int, Rect>> atlas_glyphs
 static RenderTarget::AtlasSizeMode atlas_size_mode = RenderTarget::AtlasSizeMode::Automatic;
 enum class GpuBatchBlend { Alpha = 0, Add = 1, Multiply = 2 };
 
-#ifdef SP_WITH_SDL_GPU
 // GPU batch backend (Phase 4). Mirrors the GL immediate-flush design: CPU
 // vectors accumulate per texture, applyBuffer() uploads (cycle) + draws.
 enum class GpuBatchTopology { Triangles = 0, Lines = 1, Points = 2 };
@@ -168,39 +157,13 @@ static void releaseBatchPipelines(SDL_GPUDevice* device)
     gpu_pipeline_format = SDL_GPU_TEXTUREFORMAT_INVALID;
     gpu_pipeline_depth_format = SDL_GPU_TEXTUREFORMAT_INVALID;
 }
-#else
-static void setBatchBlend(GpuBatchBlend blend)
-{
-    switch (blend)
-    {
-    case GpuBatchBlend::Add: glBlendFunc(GL_SRC_ALPHA, GL_ONE); break;
-    case GpuBatchBlend::Multiply: glBlendFunc(GL_DST_COLOR, GL_ZERO); break;
-    case GpuBatchBlend::Alpha: default: glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); break;
-    }
-}
-#endif
 
 static glm::ivec2 computeAtlasSize()
 {
-#ifdef SP_WITH_SDL_GPU
-    // No GL context to query; every SDL GPU backend (Vulkan/Metal/D3D11+)
-    // supports 4K 2D textures, so size purely from the mode preference.
     int desired = 2048;
     if (atlas_size_mode == RenderTarget::AtlasSizeMode::Force4K)
         desired = 4096;
     return {desired, desired};
-#else
-    int max_tex = sp::gl::max_texture_size;
-    int desired = 2048;
-    if (atlas_size_mode == RenderTarget::AtlasSizeMode::Force4K)
-        desired = 4096;
-    else if (atlas_size_mode == RenderTarget::AtlasSizeMode::Force2K)
-        desired = 2048;
-    else desired = std::min(max_tex, 4096);
-    int size = 2048;
-    while (size * 2 <= desired && size * 2 <= max_tex) size *= 2;
-    return {size, size};
-#endif
 }
 
 static const glm::ivec2& getAtlasSize()
@@ -258,8 +221,6 @@ static ImageInfo getTextureInfo(std::string_view texture)
             {
                 auto mip_level = std::min(textureManager.getBaseMipLevel(), ktxtexture.getMipCount() - 1);
                 size = ktxtexture.getSize(mip_level);
-#ifdef SP_WITH_SDL_GPU
-                // GPU builds decode to RGBA (no GL compressed-texture path).
                 auto decoded = ktxtexture.toImage(mip_level);
                 if (decoded.has_value())
                 {
@@ -269,17 +230,6 @@ static ImageInfo getTextureInfo(std::string_view texture)
                     return { gputexture, size, {0.0f, 0.0f, 1.0f, 1.0f} };
                 }
                 else LOG(Warning, "[sp-ktx2] ", texture.data(), " failed to decode into image.");
-#else
-                auto gltexture = ktxtexture.toTexture(mip_level);
-
-                if (gltexture)
-                {
-                    LOG(Info, "[sp-ktx2] Loaded ", texture.data());
-                    image_info[texture] = { gltexture.get(), size, {0.0f, 0.0f, 1.0f, 1.0f} };
-                    return { gltexture.release(), size, {0.0f, 0.0f, 1.0f, 1.0f} };
-                }
-                else LOG(Warning, "[sp-ktx2] ", texture.data(), " failed to load into texture.");
-#endif
             }
             else if (auto to_image = ktxtexture.toImage(); to_image.has_value())
                 image = std::move(to_image.value());
@@ -303,9 +253,9 @@ static ImageInfo getTextureInfo(std::string_view texture)
     if (size.x > atlas_threshold.x || size.y > atlas_threshold.y)
     {
         LOG(Info, "[sp-basictexture] Loaded: ", string(texture));
-        auto gltexture = new sp::BasicTexture(image);
-        image_info[texture] = {gltexture, size, {0.0f, 0.0f, 1.0f, 1.0f}};
-        return {gltexture, size, {0.0f, 0.0f, 1.0f, 1.0f}};
+        auto gpu_texture = new sp::BasicTexture(image);
+        image_info[texture] = {gpu_texture, size, {0.0f, 0.0f, 1.0f, 1.0f}};
+        return {gpu_texture, size, {0.0f, 0.0f, 1.0f, 1.0f}};
     }
 
     Rect uv_rect = atlas_texture->add(std::move(image), 1);
@@ -317,85 +267,8 @@ static ImageInfo getTextureInfo(std::string_view texture)
 RenderTarget::RenderTarget(glm::vec2 virtual_size, glm::ivec2 physical_size)
 : virtual_size(virtual_size), physical_size(physical_size)
 {
-#ifdef SP_WITH_SDL_GPU
-    // GPU backend: no GL shaders/VBOs; the static atlas is still required.
     setBatchBlend(GpuBatchBlend::Alpha);
     if (!atlas_texture) atlas_texture = new AtlasTexture(getAtlasSize());
-    return;
-#else
-    if (!shader)
-        shader = new Shader("rendertargetshader", R"(
-[vertex]
-uniform mat3 u_projection;
-
-attribute vec2 a_position;
-attribute vec2 a_texcoords;
-attribute vec4 a_color;
-
-varying vec2 v_texcoords;
-varying vec4 v_color;
-
-void main()
-{
-    v_texcoords = a_texcoords;
-    v_color = a_color;
-    gl_Position = vec4(u_projection * vec3(a_position, 1.0), 1.0);
-}
-
-[fragment]
-uniform sampler2D u_texture;
-
-varying vec2 v_texcoords;
-varying vec4 v_color;
-
-void main()
-{
-    gl_FragColor = texture2D(u_texture, v_texcoords) * v_color;
-}
-)");
-    if (!quad_line_shader)
-        quad_line_shader = new Shader("quadlineshader", R"(
-[vertex]
-uniform mat3 u_projection;
-
-attribute vec2 a_position;
-attribute vec4 a_color;
-
-varying vec4 v_color;
-
-void main()
-{
-    v_color = a_color;
-    gl_Position = vec4(u_projection * vec3(a_position, 1.0), 1.0);
-}
-
-[fragment]
-varying vec4 v_color;
-
-void main()
-{
-    gl_FragColor = v_color;
-}
-)");
-    if (!vertices_vbo)
-    {
-        glGenBuffers(1, &vertices_vbo);
-        glGenBuffers(1, &indices_vbo);
-    }
-    shader->bind();
-
-    glm::mat3 project_matrix{1.0f};
-    project_matrix[0][0] = 2.0f / static_cast<float>(virtual_size.x);
-    project_matrix[1][1] = -2.0f / static_cast<float>(virtual_size.y);
-    project_matrix[2][0] = -1.0f;
-    project_matrix[2][1] = 1.0f;
-    glUniformMatrix3fv(shader->getUniformLocation("u_projection"), 1, GL_FALSE, glm::value_ptr(project_matrix));
-
-    glEnable(GL_BLEND);
-    setBatchBlend(GpuBatchBlend::Alpha);
-
-    if (!atlas_texture) atlas_texture = new AtlasTexture(getAtlasSize());
-#endif
 }
 
 void RenderTarget::setDefaultFont(sp::Font* font)
@@ -416,15 +289,6 @@ void RenderTarget::setAtlasSizeMode(AtlasSizeMode mode)
         return;
     }
 
-#ifndef SP_WITH_SDL_GPU
-    if (mode == AtlasSizeMode::Force4K && sp::gl::max_texture_size < 4096)
-    {
-        LOG(Warning, "[sp-atlas] 4K atlas not supported (GL_MAX_TEXTURE_SIZE=", sp::gl::max_texture_size, "), falling back to Automatic.");
-        atlas_size_mode = AtlasSizeMode::Automatic;
-        return;
-    }
-#endif
-
     atlas_size_mode = mode;
 }
 
@@ -435,12 +299,7 @@ RenderTarget::AtlasSizeMode RenderTarget::getAtlasSizeMode()
 
 bool RenderTarget::is4KAtlasSupported()
 {
-#ifdef SP_WITH_SDL_GPU
-    // All SDL GPU backends (Vulkan/Metal/D3D11+) support 4K 2D textures.
     return true;
-#else
-    return sp::gl::max_texture_size >= 4096;
-#endif
 }
 
 sp::Texture* RenderTarget::getAtlasTexture()
@@ -1808,9 +1667,8 @@ void RenderTarget::drawStretchedHVClipped(sp::Rect rect, sp::Rect clip_rect, flo
     if (info.texture) finish(info.texture);
 }
 
-#ifdef SP_WITH_SDL_GPU
 //--- SDL3 GPU batch backend -------------------------------------------------
-// Static lifetime mirrors the GL statics above: pipelines/buffers live until
+// Static lifetime: pipelines/buffers live until
 // shutdownGpu() (last Window teardown). Per-frame state (command buffer, pass,
 // transfer buffer) is installed by beginGpuFrame().
 
@@ -2119,8 +1977,6 @@ static bool resolveGpuTexture(SDL_GPUDevice* device, sp::Texture* texture,
     LOG(Warning, "[sp-gpu] Unsupported texture type in 2D batch; skipping.");
     return false;
 }
-#endif // SP_WITH_SDL_GPU
-
 void RenderTarget::finish()
 {
     finish(atlas_texture);
@@ -2128,7 +1984,6 @@ void RenderTarget::finish()
 
 void RenderTarget::applyBuffer(sp::Texture* texture, std::vector<VertexData> &data, std::vector<uint16_t> &index, int mode)
 {
-#ifdef SP_WITH_SDL_GPU
     if (data.empty())
         return;
     SDL_GPUDevice* device = sp::gpu::getDevice();
@@ -2143,9 +1998,8 @@ void RenderTarget::applyBuffer(sp::Texture* texture, std::vector<VertexData> &da
     if (mode == 2)
     {
         // GPU point-list rasterization is driver-dependent (point size and
-        // coverage vary), while the old GL_POINTS path produced a 1-pixel
-        // point. Expand each point to a one-physical-pixel quad for stable
-        // radar sector dots and debug points across Metal/D3D/Vulkan.
+        // coverage vary). Expand each point to a one-physical-pixel quad
+        // for stable radar sector dots and debug points across Metal/D3D/Vulkan.
         const float half_width = physical_size.x > 0
             ? 0.5f * virtual_size.x / static_cast<float>(physical_size.x) : 0.5f;
         const float half_height = physical_size.y > 0
@@ -2184,34 +2038,6 @@ void RenderTarget::applyBuffer(sp::Texture* texture, std::vector<VertexData> &da
     }
     data.clear();
     index.clear();
-#else
-    if (data.size())
-    {
-        shader->bind();
-
-        glUniform1i(shader->getUniformLocation("u_texture"), 0);
-        glActiveTexture(GL_TEXTURE0);
-        texture->bind();
-
-        glBindBuffer(GL_ARRAY_BUFFER, vertices_vbo);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices_vbo);
-        glBufferData(GL_ARRAY_BUFFER, sizeof(VertexData) * data.size(), data.data(), GL_DYNAMIC_DRAW);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(uint16_t) * index.size(), index.data(), GL_DYNAMIC_DRAW);
-
-        glVertexAttribPointer(shader->getAttributeLocation("a_position"), 2, GL_FLOAT, GL_FALSE, static_cast<GLsizei>(sizeof(VertexData)), (void*)0);
-        glEnableVertexAttribArray(shader->getAttributeLocation("a_position"));
-        glVertexAttribPointer(shader->getAttributeLocation("a_color"), 4, GL_UNSIGNED_BYTE, GL_TRUE, static_cast<GLsizei>(sizeof(VertexData)), (void*)offsetof(VertexData, color));
-        glEnableVertexAttribArray(shader->getAttributeLocation("a_color"));
-        glVertexAttribPointer(shader->getAttributeLocation("a_texcoords"), 2, GL_FLOAT, GL_FALSE, static_cast<GLsizei>(sizeof(VertexData)), (void*)offsetof(VertexData, uv));
-        glEnableVertexAttribArray(shader->getAttributeLocation("a_texcoords"));
-
-        GLenum gl_mode = mode == 0 ? GL_TRIANGLES : (mode == 1 ? GL_LINES : GL_POINTS);
-        glDrawElements(gl_mode, static_cast<GLsizei>(index.size()), GL_UNSIGNED_SHORT, nullptr);
-
-        data.clear();
-        index.clear();
-    }
-#endif
 }
 
 void RenderTarget::finish(sp::Texture* texture)
@@ -2223,7 +2049,6 @@ void RenderTarget::finish(sp::Texture* texture)
     // Draw quad-based wide lines
     if (quad_lines_vertex_data.size())
     {
-#ifdef SP_WITH_SDL_GPU
         // Color-only pipeline; same current blend mode, no texture needed.
         // A 1x1 sampler binding is still required by SDL, so bind the atlas.
         SDL_GPUDevice* device = sp::gpu::getDevice();
@@ -2235,41 +2060,8 @@ void RenderTarget::finish(sp::Texture* texture)
                 GpuBatchTopology::Triangles, false, virtual_size);
         quad_lines_vertex_data.clear();
         quad_lines_index_data.clear();
-#else
-        quad_line_shader->bind();
-
-        glm::mat3 project_matrix{1.0f};
-        project_matrix[0][0] = 2.0f / static_cast<float>(virtual_size.x);
-        project_matrix[1][1] = -2.0f / static_cast<float>(virtual_size.y);
-        project_matrix[2][0] = -1.0f;
-        project_matrix[2][1] = 1.0f;
-        glUniformMatrix3fv(quad_line_shader->getUniformLocation("u_projection"), 1, GL_FALSE, glm::value_ptr(project_matrix));
-
-        glBindBuffer(GL_ARRAY_BUFFER, vertices_vbo);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices_vbo);
-        glBufferData(GL_ARRAY_BUFFER, sizeof(VertexData) * quad_lines_vertex_data.size(), quad_lines_vertex_data.data(), GL_DYNAMIC_DRAW);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(uint16_t) * quad_lines_index_data.size(), quad_lines_index_data.data(), GL_DYNAMIC_DRAW);
-
-        glVertexAttribPointer(quad_line_shader->getAttributeLocation("a_position"), 2, GL_FLOAT, GL_FALSE, static_cast<GLsizei>(sizeof(VertexData)), (void*)0);
-        glEnableVertexAttribArray(quad_line_shader->getAttributeLocation("a_position"));
-        glVertexAttribPointer(quad_line_shader->getAttributeLocation("a_color"), 4, GL_UNSIGNED_BYTE, GL_TRUE, static_cast<GLsizei>(sizeof(VertexData)), (void*)offsetof(VertexData, color));
-        glEnableVertexAttribArray(quad_line_shader->getAttributeLocation("a_color"));
-
-        glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(quad_lines_index_data.size()), GL_UNSIGNED_SHORT, nullptr);
-
-        quad_lines_vertex_data.clear();
-        quad_lines_index_data.clear();
-
-        // Re-bind the standard shader for subsequent operations
-        shader->bind();
-        glUniformMatrix3fv(shader->getUniformLocation("u_projection"), 1, GL_FALSE, glm::value_ptr(project_matrix));
-#endif
     }
 
-#ifndef SP_WITH_SDL_GPU
-    glBindBuffer(GL_ARRAY_BUFFER, GL_NONE);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, GL_NONE);
-#endif
 }
 
 glm::vec2 RenderTarget::getVirtualSize()
@@ -2299,16 +2091,8 @@ void RenderTarget::pushClipRegion(sp::Rect virtual_rect)
     int pw = std::max(0, px_max.x - px_min.x);
     int ph = std::max(0, px_max.y - px_min.y);
 
-    // Convert coordinates to OpenGL bottom-left origin.
-    // (The GPU backend keeps the top-down origin SDL expects.)
-#ifdef SP_WITH_SDL_GPU
+    // Keep the top-down origin SDL expects.
     std::array<int, 4> new_rect = {px, py, pw, ph};
-#else
-    int py_gl = physical_size.y - (py + ph);
-
-    // Add the clip region.
-    std::array<int, 4> new_rect = {px, py_gl, pw, ph};
-#endif
 
     // If nested, intersect this rect with the previous rect in the stack.
     // Newly stacked rects shouldn't expand the active clipping region.
@@ -2327,17 +2111,12 @@ void RenderTarget::pushClipRegion(sp::Rect virtual_rect)
 
     // Clip the render to the clip region.
     clip_region_stack.push_back(new_rect);
-#ifdef SP_WITH_SDL_GPU
     if (gpu_pass)
     {
         SDL_Rect scissor{
             new_rect[0], new_rect[1], new_rect[2], new_rect[3]};
         SDL_SetGPUScissor(gpu_pass, &scissor);
     }
-#else
-    glScissor(new_rect[0], new_rect[1], new_rect[2], new_rect[3]);
-    glEnable(GL_SCISSOR_TEST);
-#endif
 }
 
 void RenderTarget::popClipRegion()
@@ -2351,7 +2130,6 @@ void RenderTarget::popClipRegion()
     // If that was the last rect, or there weren't any, stop clipping.
     // Otherwise, clip to the back rect.
     // (SDL has no scissor disable; restore the full target instead.)
-#ifdef SP_WITH_SDL_GPU
     if (gpu_pass)
     {
         const auto& top_target = gpu_target_stack.back();
@@ -2363,35 +2141,21 @@ void RenderTarget::popClipRegion()
         }
         SDL_SetGPUScissor(gpu_pass, &scissor);
     }
-#else
-    if (clip_region_stack.empty()) glDisable(GL_SCISSOR_TEST);
-    else
-    {
-        const auto& top = clip_region_stack.back();
-        glScissor(top[0], top[1], top[2], top[3]);
-    }
-#endif
 }
 
 void RenderTarget::pushCircularClip(glm::vec2 virtual_center, float virtual_radius)
 {
     finish();
-#ifdef SP_WITH_SDL_GPU
     if (auto* device = sp::gpu::getDevice())
         ensureRadarCutoffTexture(device);
     circular_clip_stack.push_back({virtual_center, std::max(0.0f, virtual_radius)});
-#else
-    (void)virtual_center; (void)virtual_radius;
-#endif
 }
 
 void RenderTarget::popCircularClip()
 {
     finish();
-#ifdef SP_WITH_SDL_GPU
     if (!circular_clip_stack.empty())
         circular_clip_stack.pop_back();
-#endif
 }
 
 glm::ivec2 RenderTarget::getTextureSize(std::string_view texture)
@@ -2403,27 +2167,20 @@ void RenderTarget::pushGpuTarget(SDL_GPUTexture* color, SDL_GPUTexture* depth,
     glm::ivec2 size, unsigned int format, unsigned int depth_format, unsigned int sample_count,
     SDL_GPUTexture* resolve_texture)
 {
-#ifdef SP_WITH_SDL_GPU
     gpu_target_stack.push_back({color, depth, resolve_texture, size,
         static_cast<SDL_GPUTextureFormat>(format),
         static_cast<SDL_GPUTextureFormat>(depth_format),
         static_cast<SDL_GPUSampleCount>(sample_count)});
-#else
-    (void)color; (void)depth; (void)size; (void)format; (void)depth_format; (void)sample_count; (void)resolve_texture;
-#endif
 }
 
 void RenderTarget::popGpuTarget()
 {
-#ifdef SP_WITH_SDL_GPU
     if (!gpu_target_stack.empty())
         gpu_target_stack.pop_back();
-#endif
 }
 
 bool RenderTarget::beginGpuFrame(SDL_GPUCommandBuffer* commands, SDL_GPURenderPass* pass)
 {
-#ifdef SP_WITH_SDL_GPU
     SDL_GPUDevice* device = sp::gpu::getDevice();
     if (!device || !commands || !pass || gpu_target_stack.empty())
         return false;
@@ -2435,15 +2192,10 @@ bool RenderTarget::beginGpuFrame(SDL_GPUCommandBuffer* commands, SDL_GPURenderPa
     gpu_viewport = glm::ivec4{0};
     applyGpuViewportAndScissor();
     return true;
-#else
-    (void)commands; (void)pass;
-    return false;
-#endif
 }
 
 void RenderTarget::endGpuFrame()
 {
-#ifdef SP_WITH_SDL_GPU
     // Flush any pending batches into the pass, then close it. Draws may have
     // re-begun the pass (uploads split passes), so the current pass - not the
     // caller's original - is ended here. The transfer buffer persists for the
@@ -2454,23 +2206,19 @@ void RenderTarget::endGpuFrame()
     // the outermost target detaches it.
     if (gpu_target_stack.size() <= 1)
         gpu_commands = nullptr;
-#endif
 }
 
 void RenderTarget::endGpuPass()
 {
-#ifdef SP_WITH_SDL_GPU
     if (gpu_pass)
     {
         SDL_EndGPURenderPass(gpu_pass);
         gpu_pass = nullptr;
     }
-#endif
 }
 
 SDL_GPURenderPass* RenderTarget::resumeGpuPass()
 {
-#ifdef SP_WITH_SDL_GPU
     SDL_GPUDevice* device = sp::gpu::getDevice();
     if (!device || !gpu_commands || gpu_pass || gpu_target_stack.empty())
         return gpu_pass;
@@ -2501,24 +2249,16 @@ SDL_GPURenderPass* RenderTarget::resumeGpuPass()
     }
     applyGpuViewportAndScissor();
     return gpu_pass;
-#else
-    return nullptr;
-#endif
 }
 
 void RenderTarget::setGpuViewport(int x, int y, int w, int h)
 {
-#ifdef SP_WITH_SDL_GPU
     gpu_viewport = glm::ivec4{x, y, w, h};
     applyGpuViewportAndScissor();
-#else
-    (void)x; (void)y; (void)w; (void)h;
-#endif
 }
 
 void RenderTarget::clearGpuDepthRect(int x, int y, int w, int h)
 {
-#ifdef SP_WITH_SDL_GPU
     if (!gpu_commands || gpu_target_stack.empty() || !gpu_target_stack.back().depth)
         return;
     endGpuPass();
@@ -2545,76 +2285,48 @@ void RenderTarget::clearGpuDepthRect(int x, int y, int w, int h)
     SDL_SetGPUViewport(gpu_pass, &viewport);
     endGpuPass();
     resumeGpuPass();
-#else
-    (void)x; (void)y; (void)w; (void)h;
-#endif
 }
 
 SDL_GPUCommandBuffer* RenderTarget::getGpuCommands()
 {
-#ifdef SP_WITH_SDL_GPU
     return gpu_commands;
-#else
-    return nullptr;
-#endif
 }
 
 SDL_GPURenderPass* RenderTarget::getGpuPass()
 {
-#ifdef SP_WITH_SDL_GPU
     return gpu_pass;
-#else
-    return nullptr;
-#endif
 }
 
 SDL_GPUTexture* RenderTarget::getGpuTargetTexture()
 {
-#ifdef SP_WITH_SDL_GPU
     if (gpu_target_stack.empty())
         return nullptr;
     return gpu_target_stack.back().color;
-#else
-    return nullptr;
-#endif
 }
 
 unsigned int RenderTarget::getGpuTargetFormat()
 {
-#ifdef SP_WITH_SDL_GPU
     if (gpu_target_stack.empty())
         return 0;
     return static_cast<unsigned int>(gpu_target_stack.back().format);
-#else
-    return 0;
-#endif
 }
 
 unsigned int RenderTarget::getGpuDepthFormat()
 {
-#ifdef SP_WITH_SDL_GPU
     if (gpu_target_stack.empty())
         return 0;
     return static_cast<unsigned int>(gpu_target_stack.back().depth_format);
-#else
-    return 0;
-#endif
 }
 
 unsigned int RenderTarget::getGpuSampleCount()
 {
-#ifdef SP_WITH_SDL_GPU
     if (gpu_target_stack.empty())
         return SDL_GPU_SAMPLECOUNT_1;
     return static_cast<unsigned int>(gpu_target_stack.back().sample_count);
-#else
-    return 1;
-#endif
 }
 
 void RenderTarget::applyGpuViewportAndScissor()
 {
-#ifdef SP_WITH_SDL_GPU
     if (!gpu_pass || gpu_target_stack.empty())
         return;
     const auto& top = gpu_target_stack.back();
@@ -2632,12 +2344,10 @@ void RenderTarget::applyGpuViewportAndScissor()
         scissor = SDL_Rect{clip[0], clip[1], clip[2], clip[3]};
     }
     SDL_SetGPUScissor(gpu_pass, &scissor);
-#endif
 }
 
 void RenderTarget::shutdownGpu(SDL_GPUDevice* device)
 {
-#ifdef SP_WITH_SDL_GPU
     if (!device)
         return;
     releaseBatchPipelines(device);
@@ -2675,9 +2385,6 @@ void RenderTarget::shutdownGpu(SDL_GPUDevice* device)
     gpu_viewport = glm::ivec4{0};
     clip_region_stack.clear();
     circular_clip_stack.clear();
-#else
-    (void)device;
-#endif
 }
 
 }

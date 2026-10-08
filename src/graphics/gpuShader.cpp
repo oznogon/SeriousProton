@@ -3,17 +3,14 @@
 
 #include <SDL3/SDL.h>
 
-#ifdef SP_WITH_SDL_GPU
 #include <SDL3/SDL_gpu.h>
 #include <SDL3_shadercross/SDL_shadercross.h>
-#endif
 
 namespace sp {
 namespace gpu {
 
 bool initShaderCompiler()
 {
-#ifdef SP_WITH_SDL_GPU
     static bool initialized = false;
     if (initialized)
         return true;
@@ -24,19 +21,13 @@ bool initShaderCompiler()
     }
     initialized = true;
     return true;
-#else
-    return false;
-#endif
 }
 
 void quitShaderCompiler()
 {
-#ifdef SP_WITH_SDL_GPU
     SDL_ShaderCross_Quit();
-#endif
 }
 
-#ifdef SP_WITH_SDL_GPU
 namespace {
 bool compileStage(SDL_GPUDevice* device, const char* name, bool is_vertex,
     const uint32_t* spirv, size_t word_count,
@@ -76,14 +67,12 @@ bool compileStage(SDL_GPUDevice* device, const char* name, bool is_vertex,
     return true;
 }
 } // namespace
-#endif
 
 bool compileShaderStages(SDL_GPUDevice* device, const char* name,
     const uint32_t* vert_spv, size_t vert_words,
     const uint32_t* frag_spv, size_t frag_words,
     ShaderStages& out)
 {
-#ifdef SP_WITH_SDL_GPU
     if (!device || !vert_spv || !frag_spv)
         return false;
     releaseShaderStages(device, out);
@@ -97,17 +86,10 @@ bool compileShaderStages(SDL_GPUDevice* device, const char* name,
         return false;
     }
     return true;
-#else
-    (void)device; (void)name;
-    (void)vert_spv; (void)vert_words; (void)frag_spv; (void)frag_words;
-    (void)out;
-    return false;
-#endif
 }
 
 void releaseShaderStages(SDL_GPUDevice* device, ShaderStages& stages)
 {
-#ifdef SP_WITH_SDL_GPU
     if (stages.vertex)
     {
         SDL_ReleaseGPUShader(device, stages.vertex);
@@ -118,10 +100,6 @@ void releaseShaderStages(SDL_GPUDevice* device, ShaderStages& stages)
         SDL_ReleaseGPUShader(device, stages.fragment);
         stages.fragment = nullptr;
     }
-#else
-    (void)device;
-    (void)stages;
-#endif
     stages.vertex_samplers = 0;
     stages.vertex_uniform_buffers = 0;
     stages.fragment_samplers = 0;

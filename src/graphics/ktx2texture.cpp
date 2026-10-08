@@ -1,7 +1,5 @@
 #include "graphics/ktx2texture.h"
 
-#include <array>
-
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-value"
@@ -11,58 +9,6 @@
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop
 #endif//__GNUC__
-
-#include "graphics/texture.h"
-
-namespace {
-#ifndef SP_WITH_SDL_GPU
-    constexpr GLenum basistFormatCast(basist::transcoder_texture_format format)
-    {
-        // https://github.com/BinomialLLC/basis_universal/wiki/OpenGL-texture-format-enums-table
-        using format_t = basist::transcoder_texture_format;
-
-        switch (format)
-        {
-            // ASTC
-        case format_t::cTFASTC_4x4_RGBA:
-            return GL_COMPRESSED_RGBA_ASTC_4x4_KHR;
-
-            // ETC2 RGBA
-        case format_t::cTFETC2_RGBA:
-            return GL_COMPRESSED_RGBA8_ETC2_EAC;
-
-            // PVRTC2
-        case format_t::cTFPVRTC2_4_RGB:
-            [[fallthrough]];
-        case format_t::cTFPVRTC2_4_RGBA:
-            return GL_COMPRESSED_RGBA_PVRTC_4BPPV2_IMG;
-
-            // PVRTC1
-        case format_t::cTFPVRTC1_4_RGB:
-            return GL_COMPRESSED_RGB_PVRTC_4BPPV1_IMG;
-        case format_t::cTFPVRTC1_4_RGBA:
-            return GL_COMPRESSED_RGBA_PVRTC_4BPPV1_IMG;
-
-            // S3TC/DXT
-        case format_t::cTFBC1_RGB:
-            return GL_COMPRESSED_RGB_S3TC_DXT1_EXT;
-        case format_t::cTFBC3_RGBA:
-            return GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
-
-            // ETC1
-        case format_t::cTFETC1_RGB:
-            return GL_ETC1_RGB8_OES;
-
-        default: // unknown?
-            [[fallthrough]];
-
-            // no compression.
-        case format_t::cTFRGBA32:
-            return GL_RGBA;
-        }
-    }
-#endif
-}
 
 namespace sp {
     class KTX2Texture::Details final
@@ -80,11 +26,6 @@ namespace sp {
 
             if (!result->transcoder.init(data.data(), static_cast<uint32_t>(data.size())))
                 return {};
-
-            if (result->transcoder.get_has_alpha())
-                result->best_format = getBestFormatAlpha(result->transcoder.get_format());
-            else
-                result->best_format = getBestFormatOpaque(result->transcoder.get_format());
 
             result->transcoding_data = std::move(data);
             return result;
@@ -112,18 +53,11 @@ namespace sp {
             return pixels_or_blocks;
         }
 
-        template<typename T>
-        auto transcode(uint32_t mip_level)
-        {
-            return transcode<T>(mip_level, best_format);
-        }
-
         ~Details()
         {
             transcoder.clear();
         }
 
-        basist::transcoder_texture_format getBestFormat() const { return best_format; }
         glm::ivec2 getSize(uint32_t mip_level) const
         {
             basist::ktx2_image_level_info info;
@@ -133,88 +67,12 @@ namespace sp {
             return glm::ivec2{ info.m_orig_width, info.m_orig_height };
         }
 
-        glm::ivec2 getNativeSize(uint32_t mip_level) const
-        {
-            basist::ktx2_image_level_info info;
-            if (!transcoder.get_image_level_info(info, mip_level, 0, 0))
-                return {};
-
-            return glm::ivec2{ info.m_width, info.m_height };
-        }
-
         uint32_t getMipCount() const
         {
             return transcoder.get_levels();
         }
     private:
         static std::unique_ptr<basist::etc1_global_selector_codebook> codebook;
-
-        // Use GPU capabilities, in order of preference.
-        static basist::transcoder_texture_format getBestFormatAlpha(basist::basis_tex_format tex_format)
-        {
-            using format_t = basist::transcoder_texture_format;
-
-#ifdef SP_WITH_SDL_GPU
-            (void)tex_format;
-            return format_t::cTFRGBA32;
-#else
-
-            const std::array possible_formats{
-                // ASTC
-                std::tuple{GLAD_GL_KHR_texture_compression_astc_ldr, format_t::cTFASTC_4x4_RGBA},
-                // ETC2
-                std::tuple{SP_texture_compression_etc2, format_t::cTFETC2_RGBA},
-                // PVRTC2
-                std::tuple{GLAD_GL_IMG_texture_compression_pvrtc2, format_t::cTFPVRTC2_4_RGBA},
-                // PVRTC1
-                std::tuple{GLAD_GL_IMG_texture_compression_pvrtc, format_t::cTFPVRTC1_4_RGBA},
-                // S3TC DXT5A (BC3)
-                std::tuple{GLAD_GL_EXT_texture_compression_s3tc, format_t::cTFBC3_RGBA}
-            };
-
-            for (const auto& [available, target_format] : possible_formats)
-            {
-                if (available && basist::basis_is_format_supported(target_format, tex_format))
-                    return target_format;
-            }
-
-            return format_t::cTFRGBA32;
-#endif
-        }
-
-        static basist::transcoder_texture_format getBestFormatOpaque(basist::basis_tex_format tex_format)
-        {
-            using format_t = basist::transcoder_texture_format;
-
-#ifdef SP_WITH_SDL_GPU
-            (void)tex_format;
-            return format_t::cTFRGBA32;
-#else
-
-            const std::array possible_formats{
-                // ASTC
-                std::tuple{GLAD_GL_KHR_texture_compression_astc_ldr, format_t::cTFASTC_4x4_RGBA},
-                // ETC2
-                std::tuple{SP_texture_compression_etc2, format_t::cTFETC2_RGBA},
-                // PVRTC2
-                std::tuple{GLAD_GL_IMG_texture_compression_pvrtc2, format_t::cTFPVRTC2_4_RGB},
-                // PVRTC1
-                std::tuple{GLAD_GL_IMG_texture_compression_pvrtc, format_t::cTFPVRTC1_4_RGB},
-                // S3TC DXT1 (BC1)
-                std::tuple{GLAD_GL_EXT_texture_compression_s3tc, format_t::cTFBC1_RGB},
-                // ETC1
-                std::tuple{GLAD_GL_OES_compressed_ETC1_RGB8_texture, format_t::cTFETC1_RGB},
-            };
-
-            for (const auto& [available, target_format]: possible_formats)
-            {
-                if (available && basist::basis_is_format_supported(target_format, tex_format))
-                    return target_format;
-            }
-
-            return format_t::cTFRGBA32;
-#endif
-        }
 
         Details()
             :transcoder{codebook.get()}
@@ -223,7 +81,6 @@ namespace sp {
 
         basist::ktx2_transcoder transcoder;
         std::vector<uint8_t> transcoding_data;
-        basist::transcoder_texture_format best_format{ basist::transcoder_texture_format::cTFRGBA32 };
     };
 
     std::unique_ptr<basist::etc1_global_selector_codebook> KTX2Texture::Details::codebook;
@@ -252,48 +109,9 @@ namespace sp {
         return std::make_optional<Image>(getSize(mip_level), std::move(pixels));
     }
 
-    std::unique_ptr<BasicTexture> KTX2Texture::toTexture(uint32_t mip_level)
-    {
-#ifdef SP_WITH_SDL_GPU
-        if (auto image = toImage(mip_level); image.has_value())
-            return std::make_unique<BasicTexture>(image.value());
-        return {};
-#else
-        if (!details)
-            return {};
-
-        if (auto pixels = toNative(mip_level); !pixels.empty())
-            return std::make_unique<BasicTexture>(details->getNativeSize(mip_level), std::move(pixels), getNativeFormat());
-
-        return {};
-#endif
-    }
-
-    std::vector<uint8_t> KTX2Texture::toNative(uint32_t mip_level)
-    {
-        if (!details)
-            return {};
-
-        return details->transcode<uint8_t>(mip_level);
-    }
-
     glm::ivec2 KTX2Texture::getSize(uint32_t mip_level) const
     {
         return details ? details->getSize(mip_level) : glm::ivec2{};
-    }
-
-    glm::ivec2 KTX2Texture::getNativeSize(uint32_t mip_level) const
-    {
-        return details ? details->getNativeSize(mip_level) : glm::ivec2{};
-    }
-
-    uint32_t KTX2Texture::getNativeFormat() const
-    {
-#ifdef SP_WITH_SDL_GPU
-        return 0;
-#else
-        return details ? basistFormatCast(details->getBestFormat()) : GL_NONE;
-#endif
     }
 
     uint32_t KTX2Texture::getMipCount() const

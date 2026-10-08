@@ -79,7 +79,7 @@ public:
     void drawTexturedTriangleStrip(std::string_view texture, const std::vector<glm::vec2>& points, const std::vector<glm::vec2>& uvs, glm::u8vec4 color={255,255,255,255});
     void drawTriangles(const std::vector<glm::vec2>& points, const std::vector<uint16_t>& indices, glm::u8vec4 color);
 
-    // GL_LINES primitive drawing (deprecated: no portable line width support)
+    // Line-list primitive drawing (1px lines via the SDL3 GPU line topology; no portable line width support)
     void drawGLLine(glm::vec2 start, glm::vec2 end, glm::u8vec4 color);
     void drawGLLine(glm::vec2 start, glm::vec2 end, glm::u8vec4 start_color, glm::u8vec4 end_color);
     void drawGLLine(const std::initializer_list<glm::vec2>& points, glm::u8vec4 color);
@@ -123,7 +123,7 @@ public:
     // target, begins a pass and the frame around render_chain->render();
     // finish()/pushClipRegion()/popClipRegion() target the active pass.
     // PostProcessor suspends to an offscreen target via the same stack.
-    // No-ops without SP_WITH_SDL_GPU.
+    // The SDL3 GPU backend is always enabled.
     static void pushGpuTarget(struct SDL_GPUTexture* color, struct SDL_GPUTexture* depth,
         glm::ivec2 size, unsigned int format, unsigned int depth_format,
         unsigned int sample_count = 0, struct SDL_GPUTexture* resolve_texture = nullptr);
@@ -148,7 +148,7 @@ private:
     static void applyGpuViewportAndScissor();
 public:
 
-    // Functions for using rect masks with glScissor to clip a render.
+    // Functions for using rect masks with the GPU scissor to clip a render.
 
     // Stack nested rects to determine the clip region's bounds.
     void pushClipRegion(sp::Rect virtual_rect);

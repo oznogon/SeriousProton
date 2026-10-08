@@ -228,7 +228,6 @@ set(source_files #All SeriousProton's objects to compile
     src/graphics/renderTarget.cpp
     src/graphics/texture.cpp
     src/graphics/textureAtlas.cpp
-    src/graphics/renderTexture.cpp
     src/graphics/gpuContext.cpp
     src/graphics/gpuShader.cpp
     src/graphics/gpuTexture.cpp
@@ -255,7 +254,6 @@ set(source_files #All SeriousProton's objects to compile
     src/script/callback.cpp
     src/script/coroutine.h
     src/script/coroutine.cpp
-    src/shaderManager.cpp
     src/soundManager.cpp
     src/stringImproved.cpp
     src/stringutil/base64.cpp
@@ -294,8 +292,6 @@ set(source_files #All SeriousProton's objects to compile
     src/graphics/renderTarget.h
     src/graphics/texture.h
     src/graphics/textureAtlas.h
-    src/graphics/renderTexture.h
-    src/graphics/shader.h
     src/graphics/gpuContext.h
     src/graphics/gpuShader.h
     src/graphics/gpuTexture.h
@@ -335,7 +331,6 @@ set(source_files #All SeriousProton's objects to compile
     src/rect.h
     src/Renderable.h
     src/resources.h
-    src/shaderManager.h
     src/soundManager.h
     src/stringImproved.h
     src/stringutil/base64.h
@@ -370,7 +365,6 @@ set(source_files #All SeriousProton's objects to compile
 )
 if(WITH_SDL_GPU)
     list(APPEND source_files ${sp_gpu_headers})
-    list(APPEND source_files src/graphics/shaderGpu.cpp)
 endif()
 
 if(STEAMSDK)

@@ -3,7 +3,6 @@
 // GPU texture helpers (Phase 3 of the OpenGL -> SDL3 GPU migration).
 // Upload/download of RGBA8 pixel data via transfer buffers, a small sampler
 // cache, and an RAII GpuTexture for sampled 2D textures.
-// All functions are safe no-ops (nullptr/false) without SP_WITH_SDL_GPU.
 
 #include <cstddef>
 #include <cstdint>

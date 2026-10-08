@@ -4,8 +4,6 @@
 // GPU migration). SPIRV blobs are embedded at build time from the .shader
 // sources (see cmake/GpuShaders.cmake); this module reflects them with
 // SDL_shadercross and compiles SDL_GPUShaders for the active backend.
-// Requires WITH_SDL_GPU (SP_WITH_SDL_GPU); all functions are safe no-ops
-// returning failure/nullptr otherwise.
 
 #include <cstddef>
 #include <cstdint>

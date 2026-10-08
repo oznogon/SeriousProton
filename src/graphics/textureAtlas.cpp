@@ -11,56 +11,15 @@ AtlasTexture::AtlasTexture(glm::ivec2 size)
 {
     texture_size = size;
     available_areas.push_back({{0, 0}, {size.x, size.y}});
-    gl_handle = 0;
     smooth = textureManager.isDefaultSmoothFiltering();
 }
 
 AtlasTexture::~AtlasTexture()
 {
-#ifndef SP_WITH_SDL_GPU
-    if (gl_handle)
-        glDeleteTextures(1, &gl_handle);
-#endif
-#ifdef SP_WITH_SDL_GPU
     // The shared GPU device may already be gone at exit (windows + device
     // shut down before statics); release only while it is still alive.
     if (gpu_texture && sp::gpu::isAvailable())
         sp::gpu::releaseTexture(sp::gpu::getDevice(), gpu_texture);
-#endif
-}
-
-void AtlasTexture::bind()
-{
-#ifndef SP_WITH_SDL_GPU
-    if (gl_handle == 0)
-    {
-        glGenTextures(1, &gl_handle);
-        glBindTexture(GL_TEXTURE_2D, gl_handle);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, smooth ? GL_LINEAR : GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, smooth ? GL_LINEAR : GL_NEAREST);
-
-        std::vector<glm::u8vec4> initial_data;
-        initial_data.resize(texture_size.x * texture_size.y, {0, 0, 0, 0});
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texture_size.x, texture_size.y, 0, GL_RGBA, GL_UNSIGNED_BYTE, initial_data.data());
-        //Put 1 white pixel in the {1,1} corner, which we can use to draw solid things.
-        glm::u8vec4 white{255,255,255,255};
-        glTexSubImage2D(GL_TEXTURE_2D, 0, texture_size.x - 1, texture_size.y - 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &white);
-    }
-    else
-    {
-        glBindTexture(GL_TEXTURE_2D, gl_handle);
-    }
-
-    if (!add_list.empty())
-    {
-        for(auto& add_item : add_list)
-            glTexSubImage2D(GL_TEXTURE_2D, 0, add_item.position.x, add_item.position.y, add_item.image.getSize().x, add_item.image.getSize().y, GL_RGBA, GL_UNSIGNED_BYTE, add_item.image.getPtr());
-
-        add_list.clear();
-    }
-#endif
 }
 
 bool AtlasTexture::canAdd(const Image& image, int margin)
@@ -123,7 +82,6 @@ float AtlasTexture::usageRate()
     return float(all_texture_volume - unused_texture_volume) / float(all_texture_volume);
 }
 
-#ifdef SP_WITH_SDL_GPU
 SDL_GPUTexture* AtlasTexture::getGpuTexture(SDL_GPUDevice* device)
 {
     if (!device)
@@ -157,7 +115,6 @@ SDL_GPUTexture* AtlasTexture::getGpuTexture(SDL_GPUDevice* device)
     }
     return gpu_texture;
 }
-#endif
 
 void AtlasTexture::addArea(RectInt area)
 {

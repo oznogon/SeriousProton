@@ -8,16 +8,13 @@
 #include <cstring>
 #include <vector>
 
-#ifdef SP_WITH_SDL_GPU
 #include <SDL3/SDL_gpu.h>
-#endif
 
 namespace sp {
 namespace gpu {
 
 SDL_GPUTexture* createTexture2D(SDL_GPUDevice* device, int width, int height)
 {
-#ifdef SP_WITH_SDL_GPU
     if (!device || width <= 0 || height <= 0)
         return nullptr;
     SDL_GPUTextureCreateInfo info{};
@@ -33,26 +30,17 @@ SDL_GPUTexture* createTexture2D(SDL_GPUDevice* device, int width, int height)
     if (!texture)
         LOG(Error, "[sp-gpu] SDL_CreateGPUTexture failed: ", SDL_GetError());
     return texture;
-#else
-    (void)device; (void)width; (void)height;
-    return nullptr;
-#endif
 }
 
 void releaseTexture(SDL_GPUDevice* device, SDL_GPUTexture* texture)
 {
-#ifdef SP_WITH_SDL_GPU
     if (device && texture)
         SDL_ReleaseGPUTexture(device, texture);
-#else
-    (void)device; (void)texture;
-#endif
 }
 
 bool uploadTextureRegions(SDL_GPUDevice* device, SDL_GPUTexture* texture,
     const TextureUploadRegion* regions, size_t region_count)
 {
-#ifdef SP_WITH_SDL_GPU
     if (!device || !texture || !regions || region_count == 0)
         return false;
 
@@ -121,16 +109,11 @@ bool uploadTextureRegions(SDL_GPUDevice* device, SDL_GPUTexture* texture,
     bool ok = SDL_SubmitGPUCommandBuffer(commands);
     SDL_ReleaseGPUTransferBuffer(device, transfer);
     return ok;
-#else
-    (void)device; (void)texture; (void)regions; (void)region_count;
-    return false;
-#endif
 }
 
 bool downloadTextureRGBA(SDL_GPUDevice* device, SDL_GPUTexture* texture,
     int width, int height, glm::u8vec4* out_pixels)
 {
-#ifdef SP_WITH_SDL_GPU
     if (!device || !texture || !out_pixels || width <= 0 || height <= 0)
         return false;
 
@@ -180,14 +163,9 @@ bool downloadTextureRGBA(SDL_GPUDevice* device, SDL_GPUTexture* texture,
     SDL_UnmapGPUTransferBuffer(device, transfer);
     SDL_ReleaseGPUTransferBuffer(device, transfer);
     return true;
-#else
-    (void)device; (void)texture; (void)width; (void)height; (void)out_pixels;
-    return false;
-#endif
 }
 
 namespace {
-#ifdef SP_WITH_SDL_GPU
 SDL_GPUSampler* linear_clamp = nullptr;
 SDL_GPUSampler* linear_repeat = nullptr;
 SDL_GPUSampler* nearest_clamp = nullptr;
@@ -212,60 +190,38 @@ SDL_GPUSampler* getCachedSampler(SDL_GPUDevice* device, SDL_GPUSampler*& slot,
         LOG(Error, "[sp-gpu] SDL_CreateGPUSampler failed: ", SDL_GetError());
     return slot;
 }
-#endif
 } // namespace
 
 SDL_GPUSampler* linearClampSampler(SDL_GPUDevice* device)
 {
-#ifdef SP_WITH_SDL_GPU
     if (!device)
         return nullptr;
     return getCachedSampler(device, linear_clamp, SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE, SDL_GPU_FILTER_LINEAR);
-#else
-    (void)device;
-    return nullptr;
-#endif
 }
 
 SDL_GPUSampler* linearRepeatSampler(SDL_GPUDevice* device)
 {
-#ifdef SP_WITH_SDL_GPU
     if (!device)
         return nullptr;
     return getCachedSampler(device, linear_repeat, SDL_GPU_SAMPLERADDRESSMODE_REPEAT, SDL_GPU_FILTER_LINEAR);
-#else
-    (void)device;
-    return nullptr;
-#endif
 }
 
 SDL_GPUSampler* nearestClampSampler(SDL_GPUDevice* device)
 {
-#ifdef SP_WITH_SDL_GPU
     if (!device)
         return nullptr;
     return getCachedSampler(device, nearest_clamp, SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE, SDL_GPU_FILTER_NEAREST);
-#else
-    (void)device;
-    return nullptr;
-#endif
 }
 
 SDL_GPUSampler* nearestRepeatSampler(SDL_GPUDevice* device)
 {
-#ifdef SP_WITH_SDL_GPU
     if (!device)
         return nullptr;
     return getCachedSampler(device, nearest_repeat, SDL_GPU_SAMPLERADDRESSMODE_REPEAT, SDL_GPU_FILTER_NEAREST);
-#else
-    (void)device;
-    return nullptr;
-#endif
 }
 
 void releaseSamplers(SDL_GPUDevice* device)
 {
-#ifdef SP_WITH_SDL_GPU
     if (!device)
         return;
     if (linear_clamp)
@@ -288,15 +244,11 @@ void releaseSamplers(SDL_GPUDevice* device)
         SDL_ReleaseGPUSampler(device, nearest_repeat);
         nearest_repeat = nullptr;
     }
-#else
-    (void)device;
-#endif
 }
 
 bool uploadBufferDynamic(SDL_GPUDevice* device, SDL_GPUBuffer* dst,
     unsigned int dst_offset, const void* data, unsigned int bytes)
 {
-#ifdef SP_WITH_SDL_GPU
     if (!device || !dst || !data || bytes == 0)
         return false;
     SDL_GPUCommandBuffer* commands = sp::RenderTarget::getGpuCommands();
@@ -343,22 +295,14 @@ bool uploadBufferDynamic(SDL_GPUDevice* device, SDL_GPUBuffer* dst,
     SDL_UploadToGPUBuffer(copy_pass, &source, &dest, true);
     SDL_EndGPUCopyPass(copy_pass);
     return sp::RenderTarget::resumeGpuPass() != nullptr;
-#else
-    (void)device; (void)dst; (void)dst_offset; (void)data; (void)bytes;
-    return false;
-#endif
 }
 
 void shutdownDynamicTransfers(SDL_GPUDevice* device)
 {
-#ifdef SP_WITH_SDL_GPU
     if (device && dynamic_upload)
         SDL_ReleaseGPUTransferBuffer(device, dynamic_upload);
     dynamic_upload = nullptr;
     dynamic_upload_capacity = 0;
-#else
-    (void)device;
-#endif
 }
 
 GpuTexture::GpuTexture(SDL_GPUDevice* device, glm::ivec2 size, const glm::u8vec4* pixels)

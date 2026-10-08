@@ -1,8 +1,5 @@
 #include "logging.h"
 #include "postProcessManager.h"
-#include "shaderManager.h"
-#include "resources.h"
-#ifdef SP_WITH_SDL_GPU
 #include "graphics/gpuContext.h"
 #include "graphics/gpuShader.h"
 #include "graphics/gpuTexture.h"
@@ -10,11 +7,9 @@
 #include <SDL3/SDL_gpu.h>
 #include "gpu_spv_post_warp.h"
 #include "gpu_spv_post_glitch.h"
-#endif
 #include <stddef.h>
 #include <cstring>
 
-#ifdef SP_WITH_SDL_GPU
 namespace
 {
 struct PostGpuState
@@ -142,32 +137,26 @@ bool ensurePostGpu(SDL_GPUDevice* device, SDL_GPUTextureFormat format)
     return post_gpu.warp_pipeline && post_gpu.glitch_pipeline;
 }
 }
-#endif
 
 
 PostProcessor::PostProcessor(string shadername, RenderChain* chain)
-: shader(ShaderManager::getShader(shadername)), render_texture({128, 128}), chain(chain), enabled{false}
-#ifdef SP_WITH_SDL_GPU
-, gpu_shadername(shadername)
-#endif
+: chain(chain), gpu_shadername(shadername)
+, enabled{false}
 {
 }
 
 PostProcessor::~PostProcessor()
 {
-#ifdef SP_WITH_SDL_GPU
     if (sp::gpu::isAvailable())
     {
         auto* device = sp::gpu::getDevice();
         if (gpu_scene_texture) SDL_ReleaseGPUTexture(device, gpu_scene_texture);
         if (gpu_depth_texture) SDL_ReleaseGPUTexture(device, gpu_depth_texture);
     }
-#endif
 }
 
 void PostProcessor::render(sp::RenderTarget& target)
 {
-#ifdef SP_WITH_SDL_GPU
     if (!enabled)
     {
         chain->render(target);
@@ -256,7 +245,7 @@ void PostProcessor::render(sp::RenderTarget& target)
 
     pass = sp::RenderTarget::resumeGpuPass();
     SDL_GPUSampler* sampler = sp::gpu::linearClampSampler(device);
-    bool is_glitch = gpu_shadername.find("glitch") != string::npos;
+    bool is_glitch = gpu_shadername.find("glitch") != -1;
     auto pipeline_format = static_cast<SDL_GPUTextureFormat>(sp::RenderTarget::getGpuTargetFormat());
     if (!pass || !sampler || !ensurePostGpu(device, pipeline_format))
         return;
@@ -279,78 +268,6 @@ void PostProcessor::render(sp::RenderTarget& target)
     SDL_GPUBufferBinding ib{post_gpu.index_buffer, 0};
     SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_16BIT);
     SDL_DrawGPUIndexedPrimitives(pass, 6, 1, 0, 0, 0);
-    return;
-#else
-    if (!enabled)
-    {
-        chain->render(target);
-        return;
-    }
-    target.finish();
-
-    GLint parentFramebuffer;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &parentFramebuffer);
-
-    render_texture.setSize(target.getPhysicalSize());
-    if (!render_texture.activateRenderTarget())
-    {
-        chain->render(target);
-        return;
-    }
-
-    chain->render(target);
-    target.finish();
-    glBindFramebuffer(GL_FRAMEBUFFER, parentFramebuffer);
-
-    shader->bind();
-
-    glUniform1i(shader->getUniformLocation("u_texture"), 0);
-    glActiveTexture(GL_TEXTURE0);
-    render_texture.bind();
-    for(auto it : uniforms)
-        glUniform1f(shader->getUniformLocation(it.first.c_str()), it.second);
-    for(auto it : vec2_uniforms)
-        glUniform2f(shader->getUniformLocation(it.first.c_str()), it.second.x, it.second.y);
-
-    glm::ivec2 size = render_texture.getSize();
-    glUniform2f(shader->getUniformLocation("u_screenSize"), size.x, size.y);
-
-    using VertexType = std::pair<glm::vec2, glm::vec2>;
-
-    if (vertices_vbo == 0)
-    {
-        glGenBuffers(1, &vertices_vbo);
-        glGenBuffers(1, &indices_vbo);
-
-        std::vector<VertexType> vertex_data{
-            {{-1, -1}, {0, 0}},
-            {{-1,  1}, {0, 1}},
-            {{ 1, -1}, {1, 0}},
-            {{ 1,  1}, {1, 1}},
-        };
-        std::vector<uint16_t> index_data{0, 1, 2, 1, 3, 2};
-
-        glBindBuffer(GL_ARRAY_BUFFER, vertices_vbo);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices_vbo);
-        glBufferData(GL_ARRAY_BUFFER, sizeof(VertexType) * vertex_data.size(), vertex_data.data(), GL_DYNAMIC_DRAW);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(uint16_t) * index_data.size(), index_data.data(), GL_DYNAMIC_DRAW);
-    }
-    else
-    {
-        glBindBuffer(GL_ARRAY_BUFFER, vertices_vbo);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices_vbo);
-    }
-
-    glVertexAttribPointer(shader->getAttributeLocation("a_position"), 2, GL_FLOAT, GL_FALSE, static_cast<GLsizei>(sizeof(VertexType)), (void*)offsetof(VertexType, first));
-    glEnableVertexAttribArray(shader->getAttributeLocation("a_position"));
-    glVertexAttribPointer(shader->getAttributeLocation("a_texcoords"), 2, GL_FLOAT, GL_FALSE, static_cast<GLsizei>(sizeof(VertexType)), (void*)offsetof(VertexType, second));
-    glEnableVertexAttribArray(shader->getAttributeLocation("a_texcoords"));
-
-    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
-
-    glBindBuffer(GL_ARRAY_BUFFER, GL_NONE);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, GL_NONE);
-#endif
 }
 
 void PostProcessor::setUniform(string name, float value)
