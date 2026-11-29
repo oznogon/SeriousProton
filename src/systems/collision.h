@@ -2,9 +2,19 @@
 
 #include "ecs/entity.h"
 #include <glm/vec2.hpp>
-
+#include <functional>
 
 namespace sp {
+
+struct RayCastResult
+{
+    ecs::Entity entity;
+    glm::vec2 point{};
+    glm::vec2 normal{};
+    float fraction = 0.0f;
+
+    bool hit() const { return static_cast<bool>(entity); }
+};
 
 class CollisionHandler
 {
@@ -20,6 +30,11 @@ public:
 
     // query all physics-enabled entities in an area
     static std::vector<sp::ecs::Entity> queryArea(glm::vec2 lowerBound, glm::vec2 upperBound);
+
+    // Cast a ray against current ECS transforms and physics shapes, returning
+    // the nearest accepted hit. The optional filter can reject entities.
+    static RayCastResult rayCast(glm::vec2 origin, glm::vec2 direction, float max_distance,
+                                 const std::function<bool(sp::ecs::Entity)>& filter = {});
 private:
     static std::vector<CollisionHandler*> handlers;
 };

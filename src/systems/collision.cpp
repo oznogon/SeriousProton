@@ -3,7 +3,10 @@
 #include "ecs/query.h"
 #include "engine.h"
 #include "random.h"
+#include "vectorUtils.h"
 #include <unordered_set>
+#include <limits>
+#include <cmath>
 
 #include <glm/trigonometric.hpp>
 #include <glm/geometric.hpp>
@@ -331,6 +334,124 @@ std::vector<sp::ecs::Entity> CollisionSystem::queryArea(glm::vec2 lowerBound, gl
         b2World_OverlapAABB(worldId, aabb, b2DefaultQueryFilter(), queryCallback, &list);
 
     return list;
+}
+
+RayCastResult CollisionSystem::rayCast(glm::vec2 origin, glm::vec2 direction, float max_distance,
+                                       const std::function<bool(sp::ecs::Entity)>& filter)
+{
+    RayCastResult result;
+
+    const float direction_length = glm::length(direction);
+    if (direction_length <= 0.0001f || max_distance <= 0.0f)
+        return result;
+
+    direction /= direction_length;
+
+    float best_fraction = max_distance;
+
+    for (auto [entity, transform, physics] : sp::ecs::Query<Transform, Physics>())
+    {
+        if (!entity) continue;
+        if (filter && !filter(entity)) continue;
+
+        const glm::vec2 local_origin = rotateVec2(origin - transform.getPosition(), -transform.getRotation());
+        const glm::vec2 local_direction = rotateVec2(direction, -transform.getRotation());
+
+        float hit_fraction = -1.0f;
+        glm::vec2 local_normal{};
+
+        if (physics.shape == Physics::Shape::Circle)
+        {
+            const float radius = physics.size.x;
+            const float c = glm::dot(local_origin, local_origin) - radius * radius;
+
+            if (c <= 0.0f)
+            {
+                hit_fraction = 0.0f;
+                local_normal = -local_direction;
+            }
+            else
+            {
+                const float b = glm::dot(local_origin, local_direction);
+                const float discriminant = b * b - c;
+                if (discriminant < 0.0f) continue;
+
+                const float root = std::sqrt(discriminant);
+                hit_fraction = -b - root;
+                if (hit_fraction < 0.0f) hit_fraction = -b + root;
+                if (hit_fraction < 0.0f) continue;
+
+                local_normal = glm::normalize(local_origin + local_direction * hit_fraction);
+            }
+        }
+        else
+        {
+            const glm::vec2 half_size = physics.size * 0.5f;
+            float enter = -std::numeric_limits<float>::infinity();
+            float exit = std::numeric_limits<float>::infinity();
+            glm::vec2 enter_normal{};
+            bool miss = false;
+
+            for (int axis = 0; axis < 2; axis++)
+            {
+                if (std::abs(local_direction[axis]) <= 0.00001f)
+                {
+                    if (local_origin[axis] < -half_size[axis] || local_origin[axis] > half_size[axis])
+                    {
+                        miss = true;
+                        break;
+                    }
+                    continue;
+                }
+
+                float near = 0.0f;
+                float far = 0.0f;
+                glm::vec2 normal{};
+                if (local_direction[axis] > 0.0f)
+                {
+                    near = (-half_size[axis] - local_origin[axis]) / local_direction[axis];
+                    far = (half_size[axis] - local_origin[axis]) / local_direction[axis];
+                    normal[axis] = -1.0f;
+                }
+                else
+                {
+                    near = (half_size[axis] - local_origin[axis]) / local_direction[axis];
+                    far = (-half_size[axis] - local_origin[axis]) / local_direction[axis];
+                    normal[axis] = 1.0f;
+                }
+
+                if (near > enter)
+                {
+                    enter = near;
+                    enter_normal = normal;
+                }
+                exit = std::min(exit, far);
+            }
+
+            if (miss || enter > exit || exit < 0.0f) continue;
+
+            if (enter < 0.0f)
+            {
+                hit_fraction = 0.0f;
+                local_normal = -local_direction;
+            }
+            else
+            {
+                hit_fraction = enter;
+                local_normal = enter_normal;
+            }
+        }
+
+        if (hit_fraction < 0.0f || hit_fraction > best_fraction) continue;
+
+        best_fraction = hit_fraction;
+        result.entity = entity;
+        result.fraction = hit_fraction;
+        result.point = origin + direction * hit_fraction;
+        result.normal = rotateVec2(local_normal, transform.getRotation());
+    }
+
+    return result;
 }
 
 std::vector<sp::ecs::Entity> TransformQuery::queryArea(glm::vec2 lowerBound, glm::vec2 upperBound)
