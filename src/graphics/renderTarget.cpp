@@ -1835,6 +1835,7 @@ static SDL_GPUGraphicsPipeline* getBatchPipeline(SDL_GPUDevice* device, bool tex
     }
     info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
     info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+    info.rasterizer_state.enable_depth_clip = sp::gpu::depthClampDisabled();
     info.multisample_state.sample_count = gpu_target_stack.empty()
         ? SDL_GPU_SAMPLECOUNT_1 : gpu_target_stack.back().sample_count;
     info.target_info.num_color_targets = 1;

@@ -18,6 +18,9 @@ option(SHARED_SP "Build SeriousProton as a shared library, to speed up mingw lin
 option(WITH_SSL "Enable SSL/TLS support via OpenSSL" OFF)
 # SDL3 GPU is the sole renderer (OpenGL context creation has been removed).
 set(WITH_SDL_GPU ON)
+# Anisotropic texture filtering requires Vulkan's samplerAnisotropy feature.
+# Disable on targets where that optional feature is unavailable (e.g. Android).
+option(WITH_ANISOTROPY "Enable anisotropic texture filtering" ON)
 set(STEAMSDK "" CACHE PATH "Path to steam SDK, if not supplied steam features will not be available. Steam features are NOT required.")
 
 #
@@ -439,6 +442,7 @@ target_compile_definitions(seriousproton_deps
         GLM_ENABLE_EXPERIMENTAL=1
         SDL_FUNCTION_POINTER_IS_VOID_POINTER=1
         SP_WITH_SDL_GPU=1
+        SP_WITH_ANISOTROPY=$<BOOL:${WITH_ANISOTROPY}>
         $<$<BOOL:${MSVC}>:NOMINMAX;_CRT_SECURE_NO_WARNINGS>
         $<$<CONFIG:Debug>:DEBUG>
         # Windows: Backwards compatibility with Win7 SP1: https://docs.microsoft.com/en-us/cpp/porting/modifying-winver-and-win32-winnt

@@ -13,6 +13,10 @@
 
 #include <SDL3/SDL_gpu.h>
 
+#ifndef SP_WITH_ANISOTROPY
+#define SP_WITH_ANISOTROPY 1
+#endif
+
 namespace sp {
 namespace gpu {
 
@@ -293,11 +297,13 @@ SDL_GPUSampler* textureSampler(SDL_GPUDevice* device, bool repeated, bool smooth
     // max_lod 0 pins sampling to level 0 when mipmaps are off; generated chains
     // are allowed to reach their last level.
     info.max_lod = (filter == MipmapFilter::None) ? 0.0f : 1000.0f;
+#if SP_WITH_ANISOTROPY
     if (aniso > 1)
     {
         info.enable_anisotropy = true;
         info.max_anisotropy = static_cast<float>(aniso);
     }
+#endif
 
     SDL_GPUSampler* sampler = SDL_CreateGPUSampler(device, &info);
     if (!sampler)
@@ -311,6 +317,9 @@ SDL_GPUSampler* textureSampler(SDL_GPUDevice* device, bool repeated, bool smooth
 
 float maxTextureAnisotropy()
 {
+#if !SP_WITH_ANISOTROPY
+    return 1.0f;
+#else
     static float cached = -1.0f;
     if (cached >= 0.0f)
         return cached;
@@ -333,6 +342,7 @@ float maxTextureAnisotropy()
     if (probe)
         SDL_ReleaseGPUSampler(device, probe);
     return cached;
+#endif
 }
 
 void releaseSamplers(SDL_GPUDevice* device)

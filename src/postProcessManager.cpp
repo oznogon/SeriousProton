@@ -124,6 +124,7 @@ bool ensurePostGpu(SDL_GPUDevice* device, SDL_GPUTextureFormat format)
         info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
         info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
         info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+        info.rasterizer_state.enable_depth_clip = sp::gpu::depthClampDisabled();
         info.multisample_state.sample_count = static_cast<SDL_GPUSampleCount>(
             sp::RenderTarget::getGpuSampleCount());
         info.depth_stencil_state.enable_depth_test = false;
@@ -170,6 +171,7 @@ SDL_GPUGraphicsPipeline* ensureCosmeticPipeline(SDL_GPUDevice* device, const str
     info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
     info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
     info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+    info.rasterizer_state.enable_depth_clip = sp::gpu::depthClampDisabled();
     info.multisample_state.sample_count = static_cast<SDL_GPUSampleCount>(
         sp::RenderTarget::getGpuSampleCount());
     info.depth_stencil_state.enable_depth_test = false;

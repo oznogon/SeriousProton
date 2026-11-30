@@ -34,6 +34,10 @@ bool submitAndWait(SDL_GPUDevice* device, SDL_GPUCommandBuffer* commands);
 // preferring 24-bit depth.
 unsigned int pickDepthFormat(SDL_GPUDevice* device);
 
+// True when the device was created without Vulkan's optional depthClamp
+// feature. Pipelines must then set enable_depth_clip (SDL asserts otherwise).
+bool depthClampDisabled();
+
 void shutdown();
 
 } // namespace gpu
