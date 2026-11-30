@@ -30,7 +30,8 @@ public:
 
     // Optional lookup for extra post shaders (e.g. cosmetic CRT effects).
     // The returned stages must use the full-screen position/uv layout and a
-    // 16-byte fragment block with (screen width, screen height, 0, 0).
+    // 16-byte fragment block with (screen width, screen height, time_seconds,
+    // 0). Shaders that don't need animation can ignore the third component.
     using ShaderLookup = std::function<const sp::gpu::ShaderStages*(const string&)>;
     static void setShaderLookup(ShaderLookup lookup);
     static ShaderLookup shader_lookup;

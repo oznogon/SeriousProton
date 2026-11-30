@@ -5,6 +5,7 @@
 #include "graphics/gpuTexture.h"
 #include "graphics/renderTarget.h"
 #include <SDL3/SDL_gpu.h>
+#include <SDL3/SDL_timer.h>
 #include "gpu_spv_post_warp.h"
 #include "gpu_spv_post_glitch.h"
 #include <stddef.h>
@@ -327,7 +328,11 @@ void PostProcessor::render(sp::RenderTarget& target)
     {
         const sp::gpu::ShaderStages* stages = shader_lookup ? shader_lookup(gpu_shadername) : nullptr;
         pipeline = ensureCosmeticPipeline(device, gpu_shadername, stages, pipeline_format);
-        post_uniforms = {static_cast<float>(size.x), static_cast<float>(size.y), 0.0f, 0.0f};
+        static const Uint64 cosmetic_time_start = SDL_GetTicks();
+        const float cosmetic_time =
+            static_cast<float>(SDL_GetTicks() - cosmetic_time_start) / 1000.0f;
+        post_uniforms = {static_cast<float>(size.x), static_cast<float>(size.y),
+            cosmetic_time, 0.0f};
     }
     pass = sp::RenderTarget::getGpuPass();
     if (!pass || !pipeline) return;
