@@ -199,6 +199,9 @@ add_library(spfreetype2 STATIC
         #libs/freetype2/src/sfnt/ttsbit.c
         #libs/freetype2/src/sfnt/woff2tags.c
 
+    libs/freetype2/src/svg/svg.c
+        #libs/freetype2/src/svg/ftsvg.c
+
     libs/freetype2/src/smooth/smooth.c
         #libs/freetype2/src/smooth/ftgrays.c
         #libs/freetype2/src/smooth/ftsmooth.c
