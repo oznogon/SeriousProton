@@ -34,6 +34,8 @@ private:
     float elapsed_time = 0.0f;
     // Time scale. 1.0 is normal, 0.0 is paused.
     float game_speed = 1.0f;
+    // Maximum rendered frames per second. 0 means no limit.
+    int frame_limit = 0;
 
     EngineTiming last_engine_timing;
 #ifdef WIN32
@@ -51,6 +53,9 @@ public:
     float getGameSpeed();
     float getElapsedTime();
     EngineTiming getEngineTiming();
+
+    void setFrameLimit(int fps);
+    int getFrameLimit() const { return frame_limit; }
 
     void registerObject(string name, P<PObject> obj);
     P<PObject> getObject(string name);

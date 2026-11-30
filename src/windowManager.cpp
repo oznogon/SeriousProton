@@ -34,8 +34,8 @@ sp::io::Keybinding screenshot_key{"SCREENSHOT"};
 
 PVector<Window> Window::all_windows;
 
-Window::Window(glm::vec2 virtual_size, Mode mode, RenderChain* render_chain, int fsaa)
-: minimal_virtual_size(virtual_size), current_virtual_size(virtual_size), render_chain(render_chain), mode(mode), fsaa(fsaa)
+Window::Window(glm::vec2 virtual_size, Mode mode, RenderChain* render_chain, int fsaa, bool vsync)
+: minimal_virtual_size(virtual_size), current_virtual_size(virtual_size), render_chain(render_chain), mode(mode), fsaa(fsaa), vsync(vsync)
 {
     srand(static_cast<int32_t>(time(nullptr)));
 
@@ -327,6 +327,9 @@ void Window::setMode(Mode new_mode)
         break;
     }
     setupView();
+    // Toggling fullscreen can recreate the swapchain, so reapply the requested
+    // present mode to keep VSync behavior consistent.
+    applyPresentMode();
 }
 
 void Window::setFSAA(int new_fsaa)
@@ -349,6 +352,36 @@ void Window::setFSAA(int new_fsaa)
 
     // Log that a restart is required to recreate the GPU render targets.
     LOG(Warning, "[sp-window] FSAA changed to ", fsaa, "x. Restart required for this change to take effect.");
+}
+
+void Window::setVSync(bool enabled)
+{
+    if (vsync == enabled) return;
+    vsync = enabled;
+    // Reapply the requested mode to keep vsync consistent.
+    applyPresentMode();
+}
+
+void Window::applyPresentMode()
+{
+    // Don't bother with vsync if there's nothing being rendered.
+    if (!window) return;
+    if (!sp::gpu::isAvailable()) return;
+
+    SDL_GPUDevice* device = sp::gpu::getDevice();
+    SDL_GPUPresentMode present_mode = vsync ? SDL_GPU_PRESENTMODE_VSYNC : SDL_GPU_PRESENTMODE_IMMEDIATE;
+    if (present_mode != SDL_GPU_PRESENTMODE_VSYNC
+        && !SDL_WindowSupportsGPUPresentMode(device, window, present_mode))
+    {
+        LOG(Warning, "[sp-window] Immediate present mode isn't supported by this display, so VSync stays enabled.");
+        vsync = true;
+        present_mode = SDL_GPU_PRESENTMODE_VSYNC;
+    }
+    if (!SDL_SetGPUSwapchainParameters(device, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, present_mode))
+    {
+        LOG(Warning, "[sp-window] Failed to set swapchain present mode. SDL_Error: ", SDL_GetError());
+        vsync = true;
+    }
 }
 
 void Window::setTitle(string title)
@@ -469,6 +502,7 @@ void Window::create()
             exit(1);
         }
         LOG(Info, "[sp-window] Window claimed for GPU device, driver: ", sp::gpu::backendName());
+        applyPresentMode();
     }
     setupView();
 }

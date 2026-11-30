@@ -214,7 +214,9 @@ void Engine::runMainLoop()
 
             auto realtime_delta = frame_timer.restart();
             auto update_delta = realtime_delta;
-            update_delta = std::clamp(update_delta, 0.001f, 0.5f) * game_speed;
+            // Floor attempts to prevent simulation from moving faster than
+            // wall clock. TODO: Fixed timestep
+            update_delta = std::clamp(update_delta, 0.0000001f, 0.5f) * game_speed;
 
             EngineTiming engine_timing;
             sp::SystemStopwatch engine_timing_stopwatch;
@@ -258,6 +260,7 @@ void Engine::runMainLoop()
             // Dispatch Steam callbacks and call results to registered listeners
             SteamAPI_RunCallbacks();
 #endif
+            // Lock headless "frame rate" to 60.
             std::this_thread::sleep_for(std::chrono::duration<float>(0.016667f - realtime_delta));
         }
     }
@@ -266,6 +269,7 @@ void Engine::runMainLoop()
     {
         sp::audio::Source::startAudioSystem();
         sp::SystemStopwatch frame_timer;
+        sp::SystemStopwatch frame_limit_timer;
 #ifdef DEBUG
         // Dump object count every 5 seconds.
         sp::SystemTimer debug_output_timer;
@@ -273,6 +277,8 @@ void Engine::runMainLoop()
 #endif
         while (running)
         {
+            frame_limit_timer.restart();
+
             // Handle events
             SDL_Event event;
             while (SDL_PollEvent(&event)) handleEvent(event);
@@ -283,7 +289,10 @@ void Engine::runMainLoop()
 #endif
 
             float delta = frame_timer.restart();
-            delta = std::clamp(delta, 0.001f, 0.5f) * game_speed;
+            // Never floor delta: at very high frame rates a 1 ms floor makes
+            // game time advance faster than wall time, which changes scenario
+            // clocks and simulation speed with render load.
+            delta = std::clamp(delta, 0.0f, 0.5f) * game_speed;
             EngineTiming engine_timing;
             sp::SystemStopwatch engine_timing_stopwatch;
 
@@ -342,6 +351,17 @@ void Engine::runMainLoop()
             last_engine_timing = engine_timing;
 
             sp::io::Keybinding::allPostUpdate();
+
+            // Cap the frame rate by sleeping out the remaining frame budget.
+            // With VSync enabled the present call usually already blocks long
+            // enough, so this only adds a delay when rendering is faster.
+            if (frame_limit > 0)
+            {
+                const float target_frame_time = 1.0f / static_cast<float>(frame_limit);
+                const float frame_elapsed = frame_limit_timer.get();
+                if (frame_elapsed < target_frame_time)
+                    std::this_thread::sleep_for(std::chrono::duration<float>(target_frame_time - frame_elapsed));
+            }
         }
 
         soundManager->stopMusic();
@@ -474,6 +494,11 @@ void Engine::setGameSpeed(float speed)
 float Engine::getGameSpeed()
 {
     return game_speed;
+}
+
+void Engine::setFrameLimit(int fps)
+{
+    frame_limit = std::max(0, fps);
 }
 
 float Engine::getElapsedTime()

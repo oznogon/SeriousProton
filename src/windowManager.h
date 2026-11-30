@@ -12,7 +12,7 @@ public:
         Fullscreen,
         ExclusiveFullscreen
     };
-    Window(glm::vec2 virtual_size, Mode mode, RenderChain* chain, int fsaa = 0);
+    Window(glm::vec2 virtual_size, Mode mode, RenderChain* chain, int fsaa = 0, bool vsync = true);
     virtual ~Window();
 
     glm::vec2 getVirtualSize() const { return current_virtual_size; }
@@ -26,6 +26,8 @@ public:
     void setMode(Mode mode);
     int getFSAA() { return fsaa; }
     void setFSAA(int fsaa);
+    bool isVSync() const { return vsync; }
+    void setVSync(bool enabled);
 
     void setTitle(string title);
     void setIcon(string icon_name);
@@ -54,9 +56,11 @@ private:
     int mouse_button_down_mask = 0;
     Mode mode;
     int fsaa;
+    bool vsync;
 
     void handleEvent(const SDL_Event& event);
     void create();
+    void applyPresentMode();
     void setupView();
     glm::ivec2 calculateWindowSize() const;
 };
