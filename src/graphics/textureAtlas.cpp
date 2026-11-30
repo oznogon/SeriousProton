@@ -1,5 +1,6 @@
 #include "graphics/textureAtlas.h"
-#include "graphics/opengl.h"
+#include "graphics/gpuTexture.h"
+#include "graphics/gpuContext.h"
 #include "textureManager.h"
 #include <algorithm>
 
@@ -10,46 +11,15 @@ AtlasTexture::AtlasTexture(glm::ivec2 size)
 {
     texture_size = size;
     available_areas.push_back({{0, 0}, {size.x, size.y}});
-    gl_handle = 0;
     smooth = textureManager.isDefaultSmoothFiltering();
 }
 
 AtlasTexture::~AtlasTexture()
 {
-    if (gl_handle)
-        glDeleteTextures(1, &gl_handle);
-}
-
-void AtlasTexture::bind()
-{
-    if (gl_handle == 0)
-    {
-        glGenTextures(1, &gl_handle);
-        glBindTexture(GL_TEXTURE_2D, gl_handle);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, smooth ? GL_LINEAR : GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, smooth ? GL_LINEAR : GL_NEAREST);
-
-        std::vector<glm::u8vec4> initial_data;
-        initial_data.resize(texture_size.x * texture_size.y, {0, 0, 0, 0});
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, texture_size.x, texture_size.y, 0, GL_RGBA, GL_UNSIGNED_BYTE, initial_data.data());
-        //Put 1 white pixel in the {1,1} corner, which we can use to draw solid things.
-        glm::u8vec4 white{255,255,255,255};
-        glTexSubImage2D(GL_TEXTURE_2D, 0, texture_size.x - 1, texture_size.y - 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &white);
-    }
-    else
-    {
-        glBindTexture(GL_TEXTURE_2D, gl_handle);
-    }
-
-    if (!add_list.empty())
-    {
-        for(auto& add_item : add_list)
-            glTexSubImage2D(GL_TEXTURE_2D, 0, add_item.position.x, add_item.position.y, add_item.image.getSize().x, add_item.image.getSize().y, GL_RGBA, GL_UNSIGNED_BYTE, add_item.image.getPtr());
-
-        add_list.clear();
-    }
+    // The shared GPU device may already be gone at exit (windows + device
+    // shut down before statics); release only while it is still alive.
+    if (gpu_texture && sp::gpu::isAvailable())
+        sp::gpu::releaseTexture(sp::gpu::getDevice(), gpu_texture);
 }
 
 bool AtlasTexture::canAdd(const Image& image, int margin)
@@ -110,6 +80,40 @@ float AtlasTexture::usageRate()
     for(auto& area : available_areas)
         unused_texture_volume += area.size.x * area.size.y;
     return float(all_texture_volume - unused_texture_volume) / float(all_texture_volume);
+}
+
+SDL_GPUTexture* AtlasTexture::getGpuTexture(SDL_GPUDevice* device)
+{
+    if (!device)
+        return nullptr;
+    if (!gpu_texture)
+        gpu_texture = sp::gpu::createTexture2D(device, texture_size.x, texture_size.y);
+    if (!gpu_texture)
+        return nullptr;
+
+    if (!gpu_initialized)
+    {
+        // Mirror bind(): transparent base with 1 white pixel in the {1,1}
+        // corner for drawing solid shapes.
+        std::vector<glm::u8vec4> initial_data;
+        initial_data.resize(static_cast<size_t>(texture_size.x) * static_cast<size_t>(texture_size.y), {0, 0, 0, 0});
+        initial_data.back() = {255, 255, 255, 255};
+        if (!sp::gpu::uploadTextureRGBA(device, gpu_texture, texture_size.x, texture_size.y, initial_data.data()))
+            return nullptr;
+        gpu_initialized = true;
+    }
+
+    if (!add_list.empty())
+    {
+        std::vector<sp::gpu::TextureUploadRegion> regions;
+        regions.reserve(add_list.size());
+        for (auto& add_item : add_list)
+            regions.push_back({add_item.position, add_item.image.getSize(), add_item.image.getPtr()});
+        if (!sp::gpu::uploadTextureRegions(device, gpu_texture, regions.data(), regions.size()))
+            return nullptr;
+        add_list.clear();
+    }
+    return gpu_texture;
 }
 
 void AtlasTexture::addArea(RectInt area)

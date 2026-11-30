@@ -6,7 +6,11 @@ This repo is a fork of the [SeriousProton](https://github.com/daid/SeriousProton
 
 ### Toolchain
 
-SeriousProton is a C++17 project built with CMake.
+SeriousProton is a C++17 project built with CMake 3.22 or later.
+
+The renderer uses SDL3's GPU API exclusively. SDL selects Metal, Direct3D, or
+Vulkan; GLSL-450 GPU shader variants compile to embedded SPIR-V at build time,
+then SDL_shadercross reflects and creates native backend shaders at runtime.
 
 ### System libraries (must be installed on the host)
 
@@ -18,10 +22,12 @@ SeriousProton is a C++17 project built with CMake.
 
 | Dependency | How obtained | Notes |
 |---|---|---|
-| **SDL3** | FetchContent (`release-3.4.20`) | Windowing, input, audio |
-| **GLM** | System or bundled (`1.0.1`) | OpenGL Mathematics; set `WITH_GLM=system|bundled|auto` |
+| **SDL3** | FetchContent (`release-3.4.20`) | Windowing, input, audio, GPU API |
+| **GLM** | System or bundled (`1.0.1`) | Math library; set `WITH_GLM=system|bundled|auto` |
 | **Box2D** | Vendored (`libs/box2d`) | 2D physics engine |
-| **glad** | Vendored (`libs/glad`) | OpenGL loader |
+| **glslang** | FetchContent | Build-time GLSL-450 to SPIR-V compilation |
+| **SPIRV-Cross** | FetchContent | SPIR-V reflection and backend shader translation |
+| **SDL_shadercross** | FetchContent | SDL GPU shader creation for the selected backend |
 | **Lua** | Vendored (`libs/lua`) | Scripting engine |
 | **libopus** | System or bundled | Audio codec; set `WITH_OPUS=system|bundled` |
 | **FreeType 2** | System or bundled | Font rendering; set `WITH_FREETYPE2=system|bundled|auto` |
@@ -42,6 +48,8 @@ SeriousProton is a C++17 project built with CMake.
 
 - SDL migrated from SDL2 to SDL3
 - SDL3 is now vendored via CMake FetchContent
+- Rendering uses the SDL3 GPU API; the OpenGL context, loader and GL renderer have been removed.
+- Runtime platform validation currently covers Metal; Direct3D/Vulkan builds need validation on their target systems.
 - Control bind interaction types (discrete, repeat, hold, toggle) define behaviors of non-standard control surfaces
 - Custom arbitrary clipping regions (`ClipRegion` replacing `ScissorRect`) and render translation facilitate scrollable GUI elements
 - Font `line_height` parameterization

@@ -11,14 +11,22 @@
 
 
 class Window;
+struct SDL_GPUCommandBuffer;
+struct SDL_GPURenderPass;
+struct SDL_GPUDevice;
+struct SDL_GPUTexture;
 namespace sp {
 class Texture;
 
 class RenderTarget : sp::NonCopyable
 {
-private:
+public:
+    // Public (not just Window) so offscreen targets can be rendered headless
+    // in tests; sizing semantics are unchanged.
     RenderTarget(glm::vec2 virtual_size, glm::ivec2 physical_size);
+private:
     void finish(sp::Texture* texture);
+    void bindTextureBatch(sp::Texture* texture);
 
     friend class ::Window;
 public:
@@ -72,7 +80,7 @@ public:
     void drawTexturedTriangleStrip(std::string_view texture, const std::vector<glm::vec2>& points, const std::vector<glm::vec2>& uvs, glm::u8vec4 color={255,255,255,255});
     void drawTriangles(const std::vector<glm::vec2>& points, const std::vector<uint16_t>& indices, glm::u8vec4 color);
 
-    // GL_LINES primitive drawing (deprecated: no portable line width support)
+    // Line-list primitive drawing (1px lines via the SDL3 GPU line topology; no portable line width support)
     void drawGLLine(glm::vec2 start, glm::vec2 end, glm::u8vec4 color);
     void drawGLLine(glm::vec2 start, glm::vec2 end, glm::u8vec4 start_color, glm::u8vec4 end_color);
     void drawGLLine(const std::initializer_list<glm::vec2>& points, glm::u8vec4 color);
@@ -112,12 +120,46 @@ public:
 
     void finish();
 
-    // Functions for using rect masks with glScissor to clip a render.
+    // SDL3 GPU frame plumbing (Phases 4-5). Window::render pushes the scene
+    // target, begins a pass and the frame around render_chain->render();
+    // finish()/pushClipRegion()/popClipRegion() target the active pass.
+    // PostProcessor suspends to an offscreen target via the same stack.
+    // The SDL3 GPU backend is always enabled.
+    static void pushGpuTarget(struct SDL_GPUTexture* color, struct SDL_GPUTexture* depth,
+        glm::ivec2 size, unsigned int format, unsigned int depth_format,
+        unsigned int sample_count = 0, struct SDL_GPUTexture* resolve_texture = nullptr);
+    static void popGpuTarget();
+    bool beginGpuFrame(struct SDL_GPUCommandBuffer* commands, struct SDL_GPURenderPass* pass);
+    void endGpuFrame();
+    // End the active pass without closing the frame (uploads split passes).
+    static void endGpuPass();
+    // Re-begin a LOAD pass on the stack-top target (restores viewport+scissor).
+    static struct SDL_GPURenderPass* resumeGpuPass();
+    // Viewport in target pixels (top-down). Reset to full target by beginGpuFrame.
+    static void setGpuViewport(int x, int y, int w, int h);
+    static void clearGpuDepthRect(int x, int y, int w, int h);
+    static void clearGpuColorDepthRect(int x, int y, int w, int h, glm::u8vec4 color);
+    static struct SDL_GPUCommandBuffer* getGpuCommands();
+    static struct SDL_GPURenderPass* getGpuPass();
+    static struct SDL_GPUTexture* getGpuTargetTexture();
+    static unsigned int getGpuTargetFormat();
+    static unsigned int getGpuDepthFormat();
+    static unsigned int getGpuSampleCount();
+    static void shutdownGpu(struct SDL_GPUDevice* device);
+private:
+    static void applyGpuViewportAndScissor();
+public:
+
+    // Functions for using rect masks with the GPU scissor to clip a render.
 
     // Stack nested rects to determine the clip region's bounds.
     void pushClipRegion(sp::Rect virtual_rect);
     // Remove a nested rect from the clip region.
     void popClipRegion();
+    // GPU-only per-fragment circular clip in virtual coordinates. Unlike an
+    // overlay mask, this leaves the pixels outside the circle untouched.
+    void pushCircularClip(glm::vec2 virtual_center, float virtual_radius);
+    void popCircularClip();
 
     struct VertexData
     {

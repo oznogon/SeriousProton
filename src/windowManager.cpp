@@ -7,7 +7,11 @@
 #include <windows.h>
 #endif
 
-#include "graphics/opengl.h"
+#include "graphics/gpuContext.h"
+#include <SDL3/SDL_gpu.h>
+#include "graphics/gpuTexture.h"
+#include "graphics/renderTarget.h"
+#include "graphics/gpuShader.h"
 #include "graphics/image.h"
 #include "resources.h"
 #include "Updatable.h"
@@ -28,15 +32,7 @@
 sp::io::Keybinding fullscreen_key{"FULLSCREEN"};
 sp::io::Keybinding screenshot_key{"SCREENSHOT"};
 
-static string getFromEnvironment(const char* key, string default_value) {
-    auto value = getenv(key);
-    if (!value)
-        return default_value;
-    return value;
-}
-
 PVector<Window> Window::all_windows;
-SDL_GLContext Window::gl_context = nullptr;
 
 Window::Window(glm::vec2 virtual_size, Mode mode, RenderChain* render_chain, int fsaa)
 : minimal_virtual_size(virtual_size), current_virtual_size(virtual_size), render_chain(render_chain), mode(mode), fsaa(fsaa)
@@ -55,9 +51,6 @@ Window::Window(glm::vec2 virtual_size, Mode mode, RenderChain* render_chain, int
 #endif
 
     create();
-    sp::initOpenGL();
-
-    // Enable multisampling after OpenGL is initialized.
     switch (fsaa)
     {
     case 0:
@@ -67,7 +60,6 @@ Window::Window(glm::vec2 virtual_size, Mode mode, RenderChain* render_chain, int
     case 4:
     case 8:
         // Expected inputs for FSAA.
-        glEnable(GL_MULTISAMPLE);
         break;
     default:
         LOG(Warning, "[sp-window] FSAA must be off (0), 2x, 4x, or 8x, but ", fsaa , "x was passed and ignored.");
@@ -78,9 +70,34 @@ Window::Window(glm::vec2 virtual_size, Mode mode, RenderChain* render_chain, int
 
 Window::~Window()
 {
-    if (gl_context && all_windows.size() <= 1)
-        SDL_GL_DestroyContext(gl_context);
-
+    if (sp::gpu::isEnabled() && sp::gpu::isAvailable())
+    {
+        SDL_GPUDevice* device = sp::gpu::getDevice();
+        if (gpu_scene_texture)
+        {
+            SDL_ReleaseGPUTexture(device, gpu_scene_texture);
+            gpu_scene_texture = nullptr;
+        }
+        if (gpu_msaa_scene_texture)
+        {
+            SDL_ReleaseGPUTexture(device, gpu_msaa_scene_texture);
+            gpu_msaa_scene_texture = nullptr;
+        }
+        if (gpu_depth_texture)
+        {
+            SDL_ReleaseGPUTexture(device, gpu_depth_texture);
+            gpu_depth_texture = nullptr;
+        }
+        SDL_ReleaseWindowFromGPUDevice(device, window);
+        if (all_windows.size() <= 1)
+        {
+            sp::RenderTarget::shutdownGpu(device);
+            sp::gpu::quitShaderCompiler();
+            sp::gpu::shutdown();
+        }
+        if (window) SDL_DestroyWindow(window);
+        return;
+    }
     if (window) SDL_DestroyWindow(window);
 }
 
@@ -89,78 +106,187 @@ void Window::render()
     if (fullscreen_key.getDown())
         setMode(getMode() == Mode::Window ? Mode::Fullscreen : Mode::Window);
 
-    SDL_GL_MakeCurrent(window, gl_context);
+    // GPU scene path (Phase 5): the render chain draws into a scene
+    // texture (+ depth for 3D) which is then copied to the swapchain.
+    {
+        SDL_GPUDevice* device = sp::gpu::getDevice();
+        SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device);
+        if (!commands)
+        {
+            LOG(Error, "[sp-window] SDL_AcquireGPUCommandBuffer failed: ", SDL_GetError());
+            return;
+        }
+        SDL_GPUTexture* swapchain = nullptr;
+        Uint32 swapchain_w = 0, swapchain_h = 0;
+        if (!SDL_AcquireGPUSwapchainTexture(commands, window, &swapchain, &swapchain_w, &swapchain_h))
+        {
+            LOG(Error, "[sp-window] SDL_AcquireGPUSwapchainTexture failed: ", SDL_GetError());
+            SDL_SubmitGPUCommandBuffer(commands);
+            return;
+        }
+        if (swapchain)
+        {
+            SDL_GPUTextureFormat swapchain_format = SDL_GetGPUSwapchainTextureFormat(device, window);
+            glm::ivec2 pixel_size{static_cast<int>(swapchain_w), static_cast<int>(swapchain_h)};
+            if (!gpu_scene_texture || gpu_scene_size != pixel_size
+                || gpu_scene_format != static_cast<unsigned int>(swapchain_format))
+            {
+                if (gpu_scene_texture)
+                    SDL_ReleaseGPUTexture(device, gpu_scene_texture);
+                if (gpu_msaa_scene_texture)
+                    SDL_ReleaseGPUTexture(device, gpu_msaa_scene_texture);
+                if (gpu_depth_texture)
+                    SDL_ReleaseGPUTexture(device, gpu_depth_texture);
+                SDL_GPUTextureCreateInfo scene_info{};
+                scene_info.type = SDL_GPU_TEXTURETYPE_2D;
+                scene_info.format = swapchain_format;
+                scene_info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+                scene_info.width = swapchain_w;
+                scene_info.height = swapchain_h;
+                scene_info.layer_count_or_depth = 1;
+                scene_info.num_levels = 1;
+                scene_info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+                gpu_scene_texture = SDL_CreateGPUTexture(device, &scene_info);
+                gpu_scene_format = static_cast<unsigned int>(swapchain_format);
+                gpu_depth_format = sp::gpu::pickDepthFormat(device);
+                SDL_GPUSampleCount samples = SDL_GPU_SAMPLECOUNT_1;
+                if (fsaa >= 8) samples = SDL_GPU_SAMPLECOUNT_8;
+                else if (fsaa >= 4) samples = SDL_GPU_SAMPLECOUNT_4;
+                else if (fsaa >= 2) samples = SDL_GPU_SAMPLECOUNT_2;
+                if (samples != SDL_GPU_SAMPLECOUNT_1
+                    && SDL_GPUTextureSupportsSampleCount(device, swapchain_format, samples)
+                    && SDL_GPUTextureSupportsSampleCount(device,
+                        static_cast<SDL_GPUTextureFormat>(gpu_depth_format), samples))
+                {
+                    SDL_GPUTextureCreateInfo msaa_info = scene_info;
+                    msaa_info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+                    msaa_info.sample_count = samples;
+                    gpu_msaa_scene_texture = SDL_CreateGPUTexture(device, &msaa_info);
+                    gpu_sample_count = static_cast<unsigned int>(samples);
+                }
+                else
+                {
+                    gpu_sample_count = static_cast<unsigned int>(SDL_GPU_SAMPLECOUNT_1);
+                    if (fsaa > 0)
+                        LOG(Warning, "[sp-window] FSAA ", fsaa, "x is not supported by this GPU target format.");
+                }
+                SDL_GPUTextureCreateInfo depth_info{};
+                depth_info.type = SDL_GPU_TEXTURETYPE_2D;
+                depth_info.format = static_cast<SDL_GPUTextureFormat>(gpu_depth_format);
+                depth_info.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+                depth_info.width = swapchain_w;
+                depth_info.height = swapchain_h;
+                depth_info.layer_count_or_depth = 1;
+                depth_info.num_levels = 1;
+                depth_info.sample_count = static_cast<SDL_GPUSampleCount>(gpu_sample_count);
+                gpu_depth_texture = SDL_CreateGPUTexture(device, &depth_info);
+                gpu_scene_size = pixel_size;
+                if (!gpu_scene_texture || !gpu_depth_texture)
+                    LOG(Error, "[sp-window] Scene/depth texture creation failed: ", SDL_GetError());
+            }
+            if (gpu_scene_texture && gpu_depth_texture
+                && (gpu_sample_count == SDL_GPU_SAMPLECOUNT_1 || gpu_msaa_scene_texture))
+            {
+                SDL_GPUColorTargetInfo target{};
+                target.texture = gpu_msaa_scene_texture ? gpu_msaa_scene_texture : gpu_scene_texture;
+                target.clear_color = {0.1f, 0.1f, 0.1f, 0.0f};
+                target.load_op = SDL_GPU_LOADOP_CLEAR;
+                target.store_op = gpu_msaa_scene_texture
+                    ? SDL_GPU_STOREOP_RESOLVE_AND_STORE : SDL_GPU_STOREOP_STORE;
+                if (gpu_msaa_scene_texture)
+                    target.resolve_texture = gpu_scene_texture;
+                SDL_GPUDepthStencilTargetInfo depth{};
+                depth.texture = gpu_depth_texture;
+                depth.clear_depth = 1.0f;
+                depth.load_op = SDL_GPU_LOADOP_CLEAR;
+                depth.store_op = SDL_GPU_STOREOP_DONT_CARE;
+                depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
+                depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+                SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &target, 1, &depth);
 
-    int w, h;
-    SDL_GetWindowSizeInPixels(window, &w, &h);
-    glViewport(0, 0, w, h);
+                sp::RenderTarget::pushGpuTarget(target.texture, gpu_depth_texture,
+                    gpu_scene_size, gpu_scene_format, gpu_depth_format, gpu_sample_count,
+                    gpu_msaa_scene_texture ? gpu_scene_texture : nullptr);
+                // Call the first item of the rendering chain.
+                sp::RenderTarget target2d{current_virtual_size, gpu_scene_size};
+                if (target2d.beginGpuFrame(commands, pass))
+                {
+                    render_chain->render(target2d);
+                    target2d.endGpuFrame();
+                }
+                else
+                {
+                    SDL_EndGPURenderPass(pass);
+                }
+                sp::RenderTarget::popGpuTarget();
 
-    // Clear the window
-    glClearColor(0.1f, 0.1f, 0.1f, 0.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-    //Call the first item of the rendering chain.
-    sp::RenderTarget target{current_virtual_size, {w, h}};
-    render_chain->render(target);
-    target.finish();
+                SDL_GPUCopyPass* copy_pass = SDL_BeginGPUCopyPass(commands);
+                SDL_GPUTextureLocation source{};
+                source.texture = gpu_scene_texture;
+                SDL_GPUTextureLocation destination{};
+                destination.texture = swapchain;
+                SDL_CopyGPUTextureToTexture(copy_pass, &source, &destination,
+                    swapchain_w, swapchain_h, 1, false);
+                SDL_EndGPUCopyPass(copy_pass);
+            }
+        }
+        SDL_SubmitGPUCommandBuffer(commands);
+    }
 
     // If multimonitor, trigger screenshots only on the first window.
     if (*all_windows.front() == this && screenshot_key.getDown())
         saveAllScreenshotsToFile();
+    return;
 }
 
 void Window::swapBuffers()
 {
-    SDL_GL_MakeCurrent(window, gl_context);
-    SDL_GL_SwapWindow(window);
+    // GPU path submits inside render(); nothing left to swap (no GL back buffer).
 }
 
 void Window::saveAllScreenshotsToFile()
 {
-    // Generate a shared timestamp so all windows in this batch share a base
-    // name.
+    // GPU path: download the scene texture (top-down rows, matching PNG) and
+    // encode in the background, mirroring the GL flow minus the flip.
     auto now = time(nullptr);
     char timestamp[32];
     strftime(timestamp, sizeof(timestamp), "screenshot_%Y%m%d_%H%M%S", localtime(&now));
 
     bool multiple = all_windows.size() > 1;
     int index = 0;
-
-    // Set GL_PACK_ALIGNMENT to 1 to avoid a buffer overflow. The default value
-    // is 4 bytes, but the width isn't necessarily divisible by that. This is a
-    // performance hit, but only screenshots use glReadPixels.
-    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    SDL_GPUDevice* device = sp::gpu::getDevice();
     for (auto w : all_windows)
     {
-        // Make this window's GL context current to read its back buffer.
-        SDL_GL_MakeCurrent(w->window, gl_context);
+        if (!w->gpu_scene_texture)
+            continue;
+        int width = w->gpu_scene_size.x;
+        int height = w->gpu_scene_size.y;
+        auto pixels = std::make_shared<std::vector<glm::u8vec4>>(static_cast<size_t>(width * height));
+        if (!sp::gpu::downloadTextureRGBA(device, w->gpu_scene_texture, width, height, pixels->data()))
+        {
+            LOG(Error, "[sp-window] Failed to download scene texture for screenshot.");
+            continue;
+        }
+        auto format = static_cast<SDL_GPUTextureFormat>(w->gpu_scene_format);
+        if (format == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM
+            || format == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB)
+        {
+            for (auto& pixel : *pixels)
+                std::swap(pixel.r, pixel.b);
+        }
 
-        // Capture this window's width and height.
-        int width, height;
-        SDL_GetWindowSizeInPixels(w->window, &width, &height);
-
-        auto pixels = std::make_shared<std::vector<unsigned char>>(width * height * 3);
-        glReadPixels(0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, pixels->data());
-
-        // Add a _N index suffix when there are multiple windows.
         char filename[80];
         if (multiple)
             snprintf(filename, sizeof(filename), "%s_%d.png", timestamp, index);
         else
             snprintf(filename, sizeof(filename), "%s.png", timestamp);
 
-        // Launch a background thread to flip, encode, and write without blocking render.
         std::thread([pixels, width, height, filename]()
         {
-            // OpenGL origin is bottom-left, PNG origin is top-left, so flip vertically.
-            std::vector<unsigned char> flipped(width * height * 3);
-            for (int y = 0; y < height; y++)
-                memcpy(&flipped[y * width * 3], &(*pixels)[(height - 1 - y) * width * 3], width * 3);
-
             const string output_directory = ".";
             string full_path = output_directory + "/" + filename;
 
-            if (stbi_write_png(full_path.c_str(), width, height, 3, flipped.data(), width * 3))
+            if (stbi_write_png(full_path.c_str(), width, height, 4, pixels->data(), width * 4))
                 LOG(Info, "[sp-window] Screenshot saved: ", full_path);
             else
                 LOG(Error, "[sp-window] Failed to save screenshot: ", full_path);
@@ -168,6 +294,7 @@ void Window::saveAllScreenshotsToFile()
 
         index++;
     }
+    return;
 }
 
 void Window::setMode(Mode new_mode)
@@ -220,8 +347,7 @@ void Window::setFSAA(int new_fsaa)
             fsaa = 0;
     }
 
-    // Can't apply this without recreating the OpenGL context.
-    // Log that a restart is required.
+    // Log that a restart is required to recreate the GPU render targets.
     LOG(Warning, "[sp-window] FSAA changed to ", fsaa, "x. Restart required for this change to take effect.");
 }
 
@@ -290,60 +416,12 @@ void Window::create()
     // Create the window of the application
     auto size = calculateWindowSize();
 
-#if defined(ANDROID)
-    auto context_profile_mask = SDL_GL_CONTEXT_PROFILE_ES;
-    auto context_profile_minor_version = getFromEnvironment("SP_GL_MINOR", "0").toInt();
-#elif defined(__APPLE__)
-    auto context_profile_mask = SDL_GL_CONTEXT_PROFILE_COMPATIBILITY;
-    auto context_profile_minor_version = getFromEnvironment("SP_GL_MINOR", "1").toInt();
-#else
-    auto context_profile_mask = SDL_GL_CONTEXT_PROFILE_CORE;
-    auto context_profile_minor_version = getFromEnvironment("SP_GL_MINOR", "1").toInt();
-#endif
-    if (getFromEnvironment("SP_GL_PROFILE", "") == "ES")
-        context_profile_mask = SDL_GL_CONTEXT_PROFILE_ES;
-    else if (getFromEnvironment("SP_GL_PROFILE", "") == "CORE")
-        context_profile_mask = SDL_GL_CONTEXT_PROFILE_CORE;
-    else if (getFromEnvironment("SP_GL_PROFILE", "") == "COMPAT")
-        context_profile_mask = SDL_GL_CONTEXT_PROFILE_COMPATIBILITY;
-
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, context_profile_mask);
-#if defined(DEBUG)
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG);
-#endif
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, getFromEnvironment("SP_GL_MAJOR", "2").toInt());
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, context_profile_minor_version);
-    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
-    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
-    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-
-    // Configure multisampling for FSAA.
-    switch (fsaa)
-    {
-    case 0:
-        // Expected value for no FSAA.
-        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
-        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
-        break;
-    case 2:
-    case 4:
-    case 8:
-        // Expected value for FSAA.
-        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
-        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, fsaa);
-        break;
-    default:
-        LOG(Warning, "[sp-window] FSAA must be off (0), 2x, 4x, or 8x, but ", fsaa , "x was passed. Treating as fsaa=0.");
-        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
-        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
-    }
-
     int num_displays = 0;
     SDL_DisplayID* display_ids = SDL_GetDisplays(&num_displays);
     SDL_DisplayID target_display = num_displays > display_nr ? display_ids[display_nr] : 0;
     SDL_free(display_ids);
 
-    int flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    int flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, "");
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, SDL_WINDOWPOS_CENTERED_DISPLAY(target_display));
@@ -373,54 +451,25 @@ void Window::create()
         SDL_SetWindowFullscreen(window, true);
     }
 
-    if (!gl_context)
     {
-        gl_context = SDL_GL_CreateContext(window);
-        if (!gl_context)
+#if defined(DEBUG)
+        constexpr bool gpu_debug = true;
+#else
+        constexpr bool gpu_debug = false;
+#endif
+        SDL_GPUDevice* device = sp::gpu::init(gpu_debug);
+        if (!device)
         {
-            SDL_DestroyWindow(window);
-            LOG(Warning, "[sp-window] Failed to create OpenGL context. SDL_Error: ", SDL_GetError());
-            LOG(Info, "[sp-window] Retrying with GLES2.0 context.");
-            SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
-            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
-            SDL_PropertiesID retry_props = SDL_CreateProperties();
-            SDL_SetStringProperty(retry_props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, "");
-            SDL_SetNumberProperty(retry_props, SDL_PROP_WINDOW_CREATE_X_NUMBER, SDL_WINDOWPOS_CENTERED_DISPLAY(target_display));
-            SDL_SetNumberProperty(retry_props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, SDL_WINDOWPOS_CENTERED_DISPLAY(target_display));
-            SDL_SetNumberProperty(retry_props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, size.x);
-            SDL_SetNumberProperty(retry_props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, size.y);
-            SDL_SetNumberProperty(retry_props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, flags);
-            window = SDL_CreateWindowWithProperties(retry_props);
-            SDL_DestroyProperties(retry_props);
-            gl_context = SDL_GL_CreateContext(window);
-        }
-
-        if (!gl_context)
-        {
-            LOG(Error, "[sp-window] Failed to create OpenGL context. SDL_Error: ", SDL_GetError());
+            LOG(Error, "[sp-window] Failed to create GPU device. SDL_Error: ", SDL_GetError());
             exit(1);
         }
+        if (!SDL_ClaimWindowForGPUDevice(device, window))
+        {
+            LOG(Error, "[sp-window] Failed to claim window for GPU device (driver: ", sp::gpu::backendName(), "). SDL_Error: ", SDL_GetError());
+            exit(1);
+        }
+        LOG(Info, "[sp-window] Window claimed for GPU device, driver: ", sp::gpu::backendName());
     }
-
-    SDL_GL_MakeCurrent(window, gl_context);
-    if (!SDL_GL_SetSwapInterval(-1)) SDL_GL_SetSwapInterval(1);
-
-    // Log FSAA status.
-    if (fsaa > 0)
-    {
-        int actual_buffers, actual_samples;
-        SDL_GL_GetAttribute(SDL_GL_MULTISAMPLEBUFFERS, &actual_buffers);
-        SDL_GL_GetAttribute(SDL_GL_MULTISAMPLESAMPLES, &actual_samples);
-
-        if (actual_buffers == 0 || actual_samples == 0)
-            LOG(Warning, "[sp-window] FSAA ", fsaa, "x requested but not available on this system.");
-        else if (actual_samples != fsaa)
-            LOG(Warning, "[sp-window] FSAA ", fsaa, "x requested, but ", actual_samples, "x provided.");
-        else
-            LOG(Info, "[sp-window] FSAA ", fsaa, "x enabled.");
-    }
-
     setupView();
 }
 

@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.11 FATAL_ERROR)
+cmake_minimum_required(VERSION 3.22 FATAL_ERROR)
 project(SeriousProton LANGUAGES C CXX)
 
 set(CMAKE_MODULE_PATH
@@ -16,6 +16,8 @@ endif()
 option(WARNING_IS_ERROR "Enable warning as errors." OFF)
 option(SHARED_SP "Build SeriousProton as a shared library, to speed up mingw linking times" OFF)
 option(WITH_SSL "Enable SSL/TLS support via OpenSSL" OFF)
+# SDL3 GPU is the sole renderer (OpenGL context creation has been removed).
+set(WITH_SDL_GPU ON)
 set(STEAMSDK "" CACHE PATH "Path to steam SDK, if not supplied steam features will not be available. Steam features are NOT required.")
 
 #
@@ -40,6 +42,86 @@ FetchContent_Declare(
 FetchContent_GetProperties(SDL3)
 if(NOT SDL3_POPULATED)
     FetchContent_MakeAvailable(SDL3)
+endif()
+
+# SDL_shadercross: runtime SPIRV -> MSL/DXIL transpilation for the SDL3 GPU backend
+# (Phase 2). HLSL/DXC support is OFF: only the SPIRV-Cross path is needed, and a
+# full DirectXShaderCompiler build is gigabytes. SPIRV-Cross must be populated
+# BEFORE SDL_shadercross so its targets exist and shadercross skips find_package().
+# glslangValidator (build-time GLSL -> SPIRV for .shader sources) is also built here.
+# Everything in this block is gated on WITH_SDL_GPU so default builds are unaffected.
+if(WITH_SDL_GPU)
+    set(SPIRV_CROSS_CLI OFF CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_GLSL ON CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_HLSL ON CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_MSL ON CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_CPP ON CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_REFLECT ON CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        SPIRV-Cross
+        GIT_REPOSITORY https://github.com/KhronosGroup/SPIRV-Cross
+        GIT_TAG main
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(SPIRV-Cross)
+
+    # SPIRV-Cross build-tree targets use dashes (spirv-cross-c); the installed
+    # config (and SDL_shadercross's non-vendored path) expects underscores
+    # (spirv_cross_c). Alias them so shadercross skips find_package().
+    foreach(_spv_target core glsl hlsl msl cpp reflect c)
+        if(TARGET spirv-cross-${_spv_target} AND NOT TARGET spirv_cross_${_spv_target})
+            add_library(spirv_cross_${_spv_target} ALIAS spirv-cross-${_spv_target})
+        endif()
+        # SDL_shadercross's shared library links these static archives. They
+        # must be PIC on ELF or the linker rejects them, regardless of the
+        # top-level CMAKE_POSITION_INDEPENDENT_CODE setting.
+        if(TARGET spirv-cross-${_spv_target})
+            set_target_properties(spirv-cross-${_spv_target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+        endif()
+    endforeach()
+
+    set(SDLSHADERCROSS_DXC OFF CACHE BOOL "" FORCE)
+    set(SDLSHADERCROSS_VENDORED OFF CACHE BOOL "" FORCE)
+    set(SDLSHADERCROSS_SPIRVCROSS_SHARED OFF CACHE BOOL "" FORCE)
+    set(SDLSHADERCROSS_CLI OFF CACHE BOOL "" FORCE)
+    set(SDLSHADERCROSS_INSTALL OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        SDL_shadercross
+        GIT_REPOSITORY https://github.com/libsdl-org/SDL_shadercross
+        GIT_TAG main
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(SDL_shadercross)
+
+    set(ENABLE_GLSLANG_BINARIES ON CACHE BOOL "" FORCE)
+    set(ENABLE_SPVREMAPPER OFF CACHE BOOL "" FORCE)
+    set(ENABLE_GLSLANG_JS OFF CACHE BOOL "" FORCE)
+    set(ENABLE_HLSL OFF CACHE BOOL "" FORCE)
+    set(ENABLE_OPT OFF CACHE BOOL "" FORCE)
+    set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        glslang
+        GIT_REPOSITORY https://github.com/KhronosGroup/glslang
+        GIT_TAG main
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(glslang)
+
+    # SPIRV-Cross uses a C ABI over C++ objects with deliberate downcasts in
+    # its wrapper layer; UBSan's vptr check reports those boundary casts even
+    # though the runtime shader compiler is otherwise valid. Keep sanitizer
+    # coverage on EmptyEpsilon/SeriousProton, but turn off undefined-behavior
+    # instrumentation for this third-party compiler dependency.
+    if(WITH_UBSAN AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        foreach(_target spirv-cross-core spirv-cross-glsl spirv-cross-hlsl
+                spirv-cross-msl spirv-cross-cpp spirv-cross-reflect spirv-cross-c
+                SDL3_shadercross-shared SDL3_shadercross-static)
+            if(TARGET ${_target})
+                target_compile_options(${_target} PRIVATE -fno-sanitize=undefined)
+            endif()
+        endforeach()
+    endif()
 endif()
 
 # GLM - OpenGL Mathematic library
@@ -84,21 +166,6 @@ else()
 endif()
 
 add_subdirectory(libs/box2d)
-add_subdirectory(libs/glad)
-
-# See cmake/GenerateGlDebug.cmake for details.
-get_target_property(glad_source_dir glad SOURCE_DIR)
-set(glDebug_inl "${CMAKE_CURRENT_BINARY_DIR}/include/graphics/glDebug.inl")
-add_custom_command(
-    OUTPUT "${glDebug_inl}"
-    COMMAND ${CMAKE_COMMAND} -Dglad_h="${glad_source_dir}/glad/glad.h" -DglDebug_inl="${glDebug_inl}" -P cmake/GenerateGlDebug.cmake
-    MAIN_DEPENDENCY "${glad_source_dir}/glad/glad.h"
-    DEPENDS cmake/glDebug.inl.in cmake/GenerateGlDebug.cmake
-    COMMENT "Generating glDebug.inl"
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-)
-
-set_source_files_properties("${glDebug_inl}" PROPERTIES GENERATED TRUE)
 
 add_subdirectory(libs/lua)
 
@@ -144,6 +211,17 @@ endif()
 add_subdirectory(libs/basis_universal)
 
 #---------------------------------File lists-----------------------------------
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GpuShaders.cmake")
+if(WITH_SDL_GPU)
+    sp_gpu_shaders(sp_gpu_headers
+        SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/graphics/shaders"
+        OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/gpu_spv"
+        SHADERS batch_textured batch_color post_warp post_glitch
+    )
+    # Generated headers must exist before any source that includes them is
+    # compiled; a target-level dependency makes Ninja order parallel builds.
+    add_custom_target(sp_gpu_headers_target DEPENDS ${sp_gpu_headers})
+endif()
 set(source_files #All SeriousProton's objects to compile
     src/audio/source.cpp
     src/audio/sound.cpp
@@ -159,9 +237,9 @@ set(source_files #All SeriousProton's objects to compile
     src/graphics/renderTarget.cpp
     src/graphics/texture.cpp
     src/graphics/textureAtlas.cpp
-    src/graphics/renderTexture.cpp
-    src/graphics/shader.cpp
-    src/graphics/opengl.cpp
+    src/graphics/gpuContext.cpp
+    src/graphics/gpuShader.cpp
+    src/graphics/gpuTexture.cpp
     src/i18n.cpp
     src/keyValueTree.cpp
     src/logging.cpp
@@ -185,7 +263,6 @@ set(source_files #All SeriousProton's objects to compile
     src/script/callback.cpp
     src/script/coroutine.h
     src/script/coroutine.cpp
-    src/shaderManager.cpp
     src/soundManager.cpp
     src/stringImproved.cpp
     src/stringutil/base64.cpp
@@ -224,9 +301,10 @@ set(source_files #All SeriousProton's objects to compile
     src/graphics/renderTarget.h
     src/graphics/texture.h
     src/graphics/textureAtlas.h
-    src/graphics/renderTexture.h
-    src/graphics/shader.h
-    src/graphics/opengl.h
+    src/graphics/gpuContext.h
+    src/graphics/gpuShader.h
+    src/graphics/gpuTexture.h
+    src/graphics/gpuUniforms.h
     src/i18n.h
     src/keyValueTree.h
 
@@ -262,7 +340,6 @@ set(source_files #All SeriousProton's objects to compile
     src/rect.h
     src/Renderable.h
     src/resources.h
-    src/shaderManager.h
     src/soundManager.h
     src/stringImproved.h
     src/stringutil/base64.h
@@ -294,9 +371,10 @@ set(source_files #All SeriousProton's objects to compile
     src/multiplayer/collision.h
     src/multiplayer/collision.cpp
 
-    cmake/glDebug.inl.in
-    "${glDebug_inl}"
 )
+if(WITH_SDL_GPU)
+    list(APPEND source_files ${sp_gpu_headers})
+endif()
 
 if(STEAMSDK)
     list(APPEND source_files
@@ -347,6 +425,7 @@ add_library(seriousproton_deps INTERFACE)
 target_include_directories(seriousproton_deps
     INTERFACE
         "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src;${CMAKE_CURRENT_BINARY_DIR}/include;${FREETYPE_INCLUDE_DIRS}>"
+        "$<$<BOOL:${WITH_SDL_GPU}>:$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated/gpu_spv>>"
 )
 target_compile_features(seriousproton_deps INTERFACE cxx_std_17)
 
@@ -359,6 +438,7 @@ target_compile_definitions(seriousproton_deps
     INTERFACE
         GLM_ENABLE_EXPERIMENTAL=1
         SDL_FUNCTION_POINTER_IS_VOID_POINTER=1
+        SP_WITH_SDL_GPU=1
         $<$<BOOL:${MSVC}>:NOMINMAX;_CRT_SECURE_NO_WARNINGS>
         $<$<CONFIG:Debug>:DEBUG>
         # Windows: Backwards compatibility with Win7 SP1: https://docs.microsoft.com/en-us/cpp/porting/modifying-winver-and-win32-winnt
@@ -377,9 +457,12 @@ target_compile_options(seriousproton_deps
 )
 
 include("cmake/SteamSDK.cmake")
+if(WITH_SDL_GPU AND TARGET SDL3_shadercross::SDL3_shadercross)
+    target_link_libraries(seriousproton_deps INTERFACE SDL3_shadercross::SDL3_shadercross)
+endif()
 target_link_libraries(seriousproton_deps
     INTERFACE
-        box2d glad lua SDL3::SDL3 glm::glm Threads::Threads $<$<BOOL:${WITH_SSL}>:OpenSSL::SSL> $<$<BOOL:${WITH_SSL}>:OpenSSL::Crypto> ${FREETYPE_LIBRARIES} basisu-transcoder $<BUILD_INTERFACE:steamsdk>
+        box2d lua SDL3::SDL3 glm::glm Threads::Threads $<$<BOOL:${WITH_SSL}>:OpenSSL::SSL> $<$<BOOL:${WITH_SSL}>:OpenSSL::Crypto> ${FREETYPE_LIBRARIES} basisu-transcoder $<BUILD_INTERFACE:steamsdk>
         $<$<BOOL:${WIN32}>:wsock32 ws2_32 crypt32 iphlpapi>
         # LTO flag must be on the linker's list as well.
         "$<$<AND:$<BOOL:${CMAKE_COMPILER_IS_GNUCC}>,$<OR:$<CONFIG:RelWithDebInfo>,$<CONFIG:Release>>>:-flto=auto>"
@@ -401,6 +484,9 @@ if (SHARED_SP)
     add_library(seriousproton_objects SHARED ${source_files})
 else()
     add_library(seriousproton_objects OBJECT ${source_files})
+endif()
+if(WITH_SDL_GPU)
+    add_dependencies(seriousproton_objects sp_gpu_headers_target)
 endif()
 target_compile_options(seriousproton_objects
     PRIVATE

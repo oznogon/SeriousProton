@@ -1,6 +1,7 @@
 #include "logging.h"
 #include "resources.h"
 #include "textureManager.h"
+#include "graphics/gpuContext.h"
 #include "graphics/image.h"
 #include "graphics/ktx2texture.h"
 
@@ -51,14 +52,16 @@ sp::Texture* TextureManager::loadTexture(const string& name)
     }
 
     std::unique_ptr<sp::BasicTexture> texture;
+    const bool wants_mipmaps = defaultMipmapFilter != sp::MipmapFilter::None;
     sp::KTX2Texture ktxtexture;
     if (stream)
     {
         if (ktxtexture.loadFromStream(stream))
         {
-            texture = ktxtexture.toTexture(std::min(getBaseMipLevel(), ktxtexture.getMipCount() - 1));
-            if (!texture)
-                LOG(Warning, "[sp-ktx2]: ", name, " failed to load into texture.");
+            if (auto image = ktxtexture.toImage(std::min(getBaseMipLevel(), ktxtexture.getMipCount() - 1)); image.has_value())
+                texture = std::make_unique<sp::BasicTexture>(image.value(), wants_mipmaps);
+            else
+                LOG(Warning, "[sp-ktx2]: ", name, " failed to decode into RGBA image.");
         }
         else
             LOG(Warning, "[sp-ktx2]: ", name, " failed to read stream.");
@@ -80,11 +83,19 @@ sp::Texture* TextureManager::loadTexture(const string& name)
             image = sp::Image({ 8, 8 }, { 255, 0, 255, 128 });
         }
 
-        texture = std::make_unique<sp::BasicTexture>(image);
+        texture = std::make_unique<sp::BasicTexture>(image, wants_mipmaps);
     }
+
+    // Decoded images arrive as a single level. Minified model textures
+    // without a mip chain alias badly and thrash the texture cache.
+    if (wants_mipmaps && sp::gpu::isAvailable() && !texture->generateMipmaps())
+        LOG(Info, "[sp-texture] No mipmaps for ", name, " (", texture->getGpuSize().x, "x", texture->getGpuSize().y, "), mip chain unavailable");
 
     texture->setRepeated(defaultRepeated);
     texture->setSmooth(defaultSmooth);
+    texture->setMipmapFilter(defaultMipmapFilter);
+    if (defaultAnisotropy > 1.0f)
+        texture->setAnisotropy(defaultAnisotropy);
 
     textureMap[name] = texture.get();
     LOG(Info, "[sp-texture] Loaded: ", name);

@@ -4,6 +4,9 @@
 #include "graphics/texture.h"
 #include "rect.h"
 
+typedef struct SDL_GPUDevice SDL_GPUDevice;
+typedef struct SDL_GPUTexture SDL_GPUTexture;
+
 
 namespace sp {
 
@@ -18,8 +21,6 @@ public:
     AtlasTexture(glm::ivec2 size);
     virtual ~AtlasTexture();
 
-    virtual void bind() override;
-
     //Only check if we can add this image, while this does the same work as add(), it does not claim ownership of the image
     //And thus the image can be placed somewhere else if this check fails.
     bool canAdd(const Image& image, int margin=0);
@@ -31,7 +32,11 @@ public:
     //Return between 0.0 and 1.0 to indicate how much area of this texture is already used.
     // Where 0.0 is fully empty and 1.0 is fully used (never really happens due to overhead)
     float usageRate();
-private:
+    bool isSmooth() const { return smooth; }
+
+    // Lazily creates the GPU texture and uploads pending images.
+    SDL_GPUTexture* getGpuTexture(SDL_GPUDevice* device);
+ private:
     struct RectInt
     {
         glm::ivec2 position;
@@ -40,7 +45,9 @@ private:
     void addArea(RectInt area);
 
     bool smooth;
-    unsigned int gl_handle;
+
+    SDL_GPUTexture* gpu_texture = nullptr;
+    bool gpu_initialized = false;
 
     glm::ivec2 texture_size;
     std::vector<RectInt> available_areas;
