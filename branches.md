@@ -37,3 +37,6 @@ sdl3 20260719 --- breaking-change migration to SDL3
 GinjaNinja32/multicast-ip 20260720 -- update UDP multicast options
 
 hue-v2 20260725 -- Add SSL support for Hue V2
+
+oz-fork-gpu, sdl3_gpu 20261129 -- migrate from SP's OpenGL renderer to SDL3's GPU renderer
+kzsh:mipmap-updates 20261129 -- adapted in oz-fork-gpu
