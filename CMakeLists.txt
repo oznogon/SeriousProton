@@ -34,7 +34,7 @@ include(FetchContent)
 FetchContent_Declare(
     SDL3
     GIT_REPOSITORY https://github.com/libsdl-org/SDL
-    GIT_TAG release-3.4.12
+    GIT_TAG release-3.4.20
     GIT_SHALLOW TRUE
 )
 FetchContent_GetProperties(SDL3)

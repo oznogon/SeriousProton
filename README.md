@@ -18,7 +18,7 @@ SeriousProton is a C++17 project built with CMake.
 
 | Dependency | How obtained | Notes |
 |---|---|---|
-| **SDL3** | FetchContent (`release-3.4.12`) | Windowing, input, audio |
+| **SDL3** | FetchContent (`release-3.4.20`) | Windowing, input, audio |
 | **GLM** | System or bundled (`1.0.1`) | OpenGL Mathematics; set `WITH_GLM=system|bundled|auto` |
 | **Box2D** | Vendored (`libs/box2d`) | 2D physics engine |
 | **glad** | Vendored (`libs/glad`) | OpenGL loader |
