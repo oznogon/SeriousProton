@@ -124,6 +124,8 @@ public:
 
     Shape getShape() const { return shape; }
     glm::vec2 getSize() const { return size; }
+    float getLargestDimension() const { return std::max(size.x, size.y); }
+    float getSmallestDimension() const { return std::min(size.x, size.y); }
 
     glm::vec2 getVelocity() const { return linear_velocity; }
     float getAngularVelocity() const { return angular_velocity; }
