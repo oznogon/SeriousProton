@@ -15,6 +15,9 @@
 #include <SDL3/SDL_gpu.h>
 #include "gpu_spv_batch_textured.h"
 #include "gpu_spv_batch_color.h"
+#ifdef SP_WITH_WEBGPU
+#include "gpu_wgsl_all.h"
+#endif
 
 #include <glm/gtc/type_ptr.hpp>
 #include <variant>
@@ -1702,6 +1705,32 @@ static bool ensureGpuResources(SDL_GPUDevice* device, SDL_GPUTextureFormat forma
 
     if (!gpu_shaders_compiled)
     {
+#ifdef SP_WITH_WEBGPU
+        const char* const wgsl_textured_vert = ee_wgsl_lookup("batch_textured", true);
+        const char* const wgsl_textured_frag = ee_wgsl_lookup("batch_textured", false);
+        const char* const wgsl_color_vert = ee_wgsl_lookup("batch_color", true);
+        const char* const wgsl_color_frag = ee_wgsl_lookup("batch_color", false);
+        bool textured_ok = wgsl_textured_vert && wgsl_textured_frag
+            ? sp::gpu::compileShaderStagesWGSL(device, "batch_textured",
+                wgsl_textured_vert, wgsl_textured_frag,
+                kSpv_batch_textured_vert, kSpv_batch_textured_vert_word_count,
+                kSpv_batch_textured_frag, kSpv_batch_textured_frag_word_count, gpu_textured_stages)
+            : sp::gpu::compileShaderStages(device, "batch_textured",
+                kSpv_batch_textured_vert, kSpv_batch_textured_vert_word_count,
+                kSpv_batch_textured_frag, kSpv_batch_textured_frag_word_count, gpu_textured_stages);
+        if (!textured_ok)
+            return false;
+        bool color_ok = wgsl_color_vert && wgsl_color_frag
+            ? sp::gpu::compileShaderStagesWGSL(device, "batch_color",
+                wgsl_color_vert, wgsl_color_frag,
+                kSpv_batch_color_vert, kSpv_batch_color_vert_word_count,
+                kSpv_batch_color_frag, kSpv_batch_color_frag_word_count, gpu_color_stages)
+            : sp::gpu::compileShaderStages(device, "batch_color",
+                kSpv_batch_color_vert, kSpv_batch_color_vert_word_count,
+                kSpv_batch_color_frag, kSpv_batch_color_frag_word_count, gpu_color_stages);
+        if (!color_ok)
+            return false;
+#else
         if (!sp::gpu::compileShaderStages(device, "batch_textured",
                 kSpv_batch_textured_vert, kSpv_batch_textured_vert_word_count,
                 kSpv_batch_textured_frag, kSpv_batch_textured_frag_word_count, gpu_textured_stages))
@@ -1710,6 +1739,7 @@ static bool ensureGpuResources(SDL_GPUDevice* device, SDL_GPUTextureFormat forma
                 kSpv_batch_color_vert, kSpv_batch_color_vert_word_count,
                 kSpv_batch_color_frag, kSpv_batch_color_frag_word_count, gpu_color_stages))
             return false;
+#endif
         gpu_shaders_compiled = true;
     }
 
@@ -1878,6 +1908,9 @@ static void drawGpuBatch(SDL_GPUDevice* device, SDL_GPUTexture* texture, SDL_GPU
         getBatchPipeline(device, textured, gpu_blend, topology, format);
     if (!pipeline)
         return;
+    LOG(Debug, "[sp-gpu] batch draw textured=", textured ? 1 : 0,
+        " texture=", texture ? 1 : 0, " sampler=", sampler ? 1 : 0,
+        " verts=", data.size());
 
     uint32_t vertex_bytes = static_cast<uint32_t>(data.size() * sizeof(RenderTarget::VertexData));
     uint32_t index_bytes = static_cast<uint32_t>(index.size() * sizeof(uint16_t));
@@ -1918,8 +1951,19 @@ static void drawGpuBatch(SDL_GPUDevice* device, SDL_GPUTexture* texture, SDL_GPU
         return;
 
     sp::gpu::BatchVertexUniforms uniforms;
+#ifdef SP_WITH_WEBGPU
+    // WebGPU's NDC Y direction is opposite to the native backends SDL wraps;
+    // without this the entire 2D GUI is presented vertically mirrored.
+    uniforms.proj = {2.0f / virtual_size.x, 2.0f / virtual_size.y, -1.0f, -1.0f};
+#else
     uniforms.proj = {2.0f / virtual_size.x, -2.0f / virtual_size.y, -1.0f, 1.0f};
+#endif
     SDL_PushGPUVertexUniformData(gpu_commands, 0, &uniforms, sizeof(uniforms));
+
+    // SDL's WebGPU backend clears sampler bindings when a graphics pipeline is
+    // bound. Bind the pipeline before the samplers on every backend so the
+    // WebGPU fragment group 2 exists at draw time.
+    SDL_BindGPUGraphicsPipeline(gpu_pass, pipeline);
 
     SDL_GPUTextureSamplerBinding sampler_bindings[2]{};
     sampler_bindings[0] = {texture, sampler};
@@ -1940,7 +1984,6 @@ static void drawGpuBatch(SDL_GPUDevice* device, SDL_GPUTexture* texture, SDL_GPU
                 ? sampler : sp::gpu::linearClampSampler(device)};
         SDL_BindGPUFragmentSamplers(gpu_pass, 0, sampler_bindings, 1);
     }
-    SDL_BindGPUGraphicsPipeline(gpu_pass, pipeline);
     SDL_GPUBufferBinding vertex_binding{gpu_vertex_buffer, 0};
     SDL_BindGPUVertexBuffers(gpu_pass, 0, &vertex_binding, 1);
     SDL_GPUBufferBinding index_binding{gpu_index_buffer, 0};

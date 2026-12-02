@@ -27,6 +27,19 @@ function(sp_gpu_shaders OUT_VAR)
         message(FATAL_ERROR "sp_gpu_shaders: glslang-standalone target missing (WITH_SDL_GPU required)")
     endif()
 
+    # When cross-compiling (for example to Emscripten), glslang-standalone is
+    # a target-architecture executable and cannot read host source files from
+    # its sandboxed filesystem. Use a native host build of glslang instead,
+    # supplied by the caller (GLSLANG_HOST_EXECUTABLE).
+    set(_glslang_cmd $<TARGET_FILE:glslang-standalone>)
+    set(_glslang_dep glslang-standalone)
+    if(CMAKE_CROSSCOMPILING AND GLSLANG_HOST_EXECUTABLE)
+        set(_glslang_cmd "${GLSLANG_HOST_EXECUTABLE}")
+        set(_glslang_dep "")
+    elseif(CMAKE_CROSSCOMPILING AND CMAKE_CROSSCOMPILING_EMULATOR)
+        set(_glslang_cmd ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:glslang-standalone>)
+    endif()
+
     file(MAKE_DIRECTORY "${ARG_OUTPUT_DIR}")
     set(_headers "")
     foreach(_name IN LISTS ARG_SHADERS)
@@ -85,21 +98,21 @@ function(sp_gpu_shaders OUT_VAR)
             )
             add_custom_command(
                 OUTPUT "${_spv_vert}"
-                COMMAND $<TARGET_FILE:glslang-standalone>
+                COMMAND ${_glslang_cmd}
                     -V -S vert --target-env ${ARG_TARGET_ENV}
                     ${_glslang_defs}
                     -o "${_spv_vert}" "${_gen_vert}"
-                DEPENDS "${_gen_vert}" glslang-standalone
+                DEPENDS "${_gen_vert}" ${_glslang_dep}
                 COMMENT "Compiling ${_name}${_suffix} vertex to SPIRV"
                 VERBATIM
             )
             add_custom_command(
                 OUTPUT "${_spv_frag}"
-                COMMAND $<TARGET_FILE:glslang-standalone>
+                COMMAND ${_glslang_cmd}
                     -V -S frag --target-env ${ARG_TARGET_ENV}
                     ${_glslang_defs}
                     -o "${_spv_frag}" "${_gen_frag}"
-                DEPENDS "${_gen_frag}" glslang-standalone
+                DEPENDS "${_gen_frag}" ${_glslang_dep}
                 COMMENT "Compiling ${_name}${_suffix} fragment to SPIRV"
                 VERBATIM
             )

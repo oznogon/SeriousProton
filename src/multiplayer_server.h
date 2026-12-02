@@ -4,6 +4,9 @@
 #include "io/network/tcpSocket.h"
 #include "io/network/streamSocket.h"
 #include "io/network/tcpListener.h"
+#ifndef EMSCRIPTEN
+#include "io/http/websocketServer.h"
+#endif
 #ifdef STEAMSDK
 #include "io/network/steamP2PListener.h"
 #endif
@@ -47,6 +50,9 @@ private:
 
     sp::io::network::TcpListener listen_socket;
     std::unique_ptr<sp::io::network::TcpSocket> new_socket;
+#ifndef EMSCRIPTEN
+    std::unique_ptr<sp::io::http::WebsocketListener> websocket_listener;
+#endif
 #ifdef STEAMSDK
     sp::io::network::SteamP2PListener listen_steam;
 #endif
@@ -113,6 +119,12 @@ public:
     virtual ~GameServer();
 
     void connectToProxy(sp::io::network::Address address, int port = DEFAULT_SERVER_PORT);
+
+#ifndef EMSCRIPTEN
+    // Start the native WebSocket endpoint used by browser clients. `origins`
+    // is a comma-separated allowlist; empty only accepts localhost/native.
+    bool startWebsocketListener(int port, const string& origins = "");
+#endif
 
     virtual void destroy() override;
 

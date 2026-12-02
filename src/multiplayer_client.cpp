@@ -30,6 +30,20 @@ GameClient::GameClient(int version_number, sp::io::network::Address server, int 
     socket = std::move(sock);
 }
 
+GameClient::GameClient(int version_number, std::unique_ptr<sp::io::network::StreamSocket> socket)
+: version_number(version_number), socket(std::move(socket))
+{
+    SDL_assert(!game_server);
+    SDL_assert(!game_client);
+
+    client_id = -1;
+    game_client = this;
+    status = Connecting;
+
+    no_data_timeout.start(NO_DATA_DISCONNECT_TIME);
+    heartbeat_timer.start(HEARTBEAT_TIME);
+}
+
 #ifdef STEAMSDK
 GameClient::GameClient(int version_number, uint64_t steam_id)
 {

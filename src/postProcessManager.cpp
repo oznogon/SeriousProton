@@ -1,5 +1,8 @@
 #include "logging.h"
 #include "postProcessManager.h"
+#ifdef SP_WITH_WEBGPU
+#include "gpu_wgsl_all.h"
+#endif
 #include "graphics/gpuContext.h"
 #include "graphics/gpuShader.h"
 #include "graphics/gpuTexture.h"
@@ -49,6 +52,24 @@ bool ensurePostGpu(SDL_GPUDevice* device, SDL_GPUTextureFormat format)
         post_gpu.depth_format = depth_format;
         post_gpu.sample_count = sample_count;
     }
+#ifdef SP_WITH_WEBGPU
+    const char* warp_wgsl_vert = ee_wgsl_lookup("post_warp", true);
+    const char* warp_wgsl_frag = ee_wgsl_lookup("post_warp", false);
+    const char* glitch_wgsl_vert = ee_wgsl_lookup("post_glitch", true);
+    const char* glitch_wgsl_frag = ee_wgsl_lookup("post_glitch", false);
+    if (!post_gpu.warp_stages.vertex && warp_wgsl_vert && warp_wgsl_frag
+        && !sp::gpu::compileShaderStagesWGSL(device, "post_warp",
+            warp_wgsl_vert, warp_wgsl_frag,
+            kSpv_post_warp_vert, kSpv_post_warp_vert_word_count,
+            kSpv_post_warp_frag, kSpv_post_warp_frag_word_count, post_gpu.warp_stages))
+        return false;
+    if (!post_gpu.glitch_stages.vertex && glitch_wgsl_vert && glitch_wgsl_frag
+        && !sp::gpu::compileShaderStagesWGSL(device, "post_glitch",
+            glitch_wgsl_vert, glitch_wgsl_frag,
+            kSpv_post_glitch_vert, kSpv_post_glitch_vert_word_count,
+            kSpv_post_glitch_frag, kSpv_post_glitch_frag_word_count, post_gpu.glitch_stages))
+        return false;
+#else
     if (!post_gpu.warp_stages.vertex
         && !sp::gpu::compileShaderStages(device, "post_warp",
             kSpv_post_warp_vert, kSpv_post_warp_vert_word_count,
@@ -59,6 +80,7 @@ bool ensurePostGpu(SDL_GPUDevice* device, SDL_GPUTextureFormat format)
             kSpv_post_glitch_vert, kSpv_post_glitch_vert_word_count,
             kSpv_post_glitch_frag, kSpv_post_glitch_frag_word_count, post_gpu.glitch_stages))
         return false;
+#endif
     if (!post_gpu.vertex_buffer)
     {
         SDL_GPUBufferCreateInfo info{};
@@ -101,8 +123,15 @@ bool ensurePostGpu(SDL_GPUDevice* device, SDL_GPUTextureFormat format)
     if (!post_gpu.vertex_uploaded)
     {
         struct PostVertex { float x, y, u, v; };
+#ifdef SP_WITH_WEBGPU
+        // WebGPU's NDC Y is opposite to the native SDL backends; flip V so the
+        // post-processed scene is not presented upside down.
+        const PostVertex vertices[4] = {
+            {-1, -1, 0, 0}, {-1, 1, 0, 1}, {1, -1, 1, 0}, {1, 1, 1, 1}};
+#else
         const PostVertex vertices[4] = {
             {-1, -1, 0, 1}, {-1, 1, 0, 0}, {1, -1, 1, 1}, {1, 1, 1, 0}};
+#endif
         if (!sp::gpu::uploadBufferDynamic(device, post_gpu.vertex_buffer, 0,
                 vertices, sizeof(vertices)))
             return false;

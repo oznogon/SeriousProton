@@ -83,6 +83,13 @@ void Keybinding::setKeys(const std::initializer_list<const string>& keys)
 
 void Keybinding::addKey(const string& key, bool inverted)
 {
+#ifdef EE_WASM_HEADLESS
+    // Headless wasm has no input subsystem. Skip every SDL key/gamepad lookup:
+    // some of them read browser globals during static initialisation.
+    (void)key;
+    (void)inverted;
+    return;
+#endif
     if (key.startswith("-") && key.length() > 1)
         return addKey(key.substr(1), !inverted);
 
@@ -169,9 +176,16 @@ void Keybinding::addKey(const string& key, bool inverted)
         return;
     }
 
+#ifdef EE_WASM_HEADLESS
+    // No keyboard/display subsystem in headless wasm; SDL_GetKeyFromName
+    // reaches into browser globals during static initialisation.
+    (void)key;
+    (void)inverted;
+#else
     SDL_Keycode code = SDL_GetKeyFromName(key.c_str());
     if (code != SDLK_UNKNOWN) addBinding(code | keyboard_mask, inverted);
     else LOG(Warning, "[sp-bind] Unknown key binding: ", key);
+#endif
 }
 
 void Keybinding::removeKey(int index)
@@ -233,7 +247,11 @@ string Keybinding::getKeyInternal(int index) const
         switch (key & type_mask)
         {
         case keyboard_mask:
+#ifdef EE_WASM_HEADLESS
+            return "";
+#else
             return SDL_GetKeyName(key & ~type_mask);
+#endif
         case pointer_mask:
             return "pointer:" + string(key & ~type_mask);
         case joystick_axis_mask:
@@ -294,7 +312,11 @@ string Keybinding::keyNameForRaw(int key, bool inverted)
     switch(key & type_mask)
     {
     case keyboard_mask:
+#ifdef EE_WASM_HEADLESS
+        return "";
+#else
         return SDL_GetKeyName(data);
+#endif
     case pointer_mask:
         switch(Pointer::Button(data))
         {

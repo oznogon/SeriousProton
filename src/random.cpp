@@ -8,7 +8,12 @@ static std::mt19937_64 random_engine;
 
 void initRandom()
 {
-    random_engine.seed(time(NULL));
+    setRandomSeed(static_cast<unsigned long long>(time(NULL)));
+}
+
+void setRandomSeed(unsigned long long seed)
+{
+    random_engine.seed(seed);
 }
 
 float random(float fmin, float fmax)

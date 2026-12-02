@@ -45,20 +45,21 @@ template<> struct Convert<lua_CFunction> {
     static int toLua(lua_State* L, lua_CFunction value) { lua_pushcfunction(L, value); return 1; }
 };
 template<> struct Convert<ecs::Entity> {
+    // Entities are 8 bytes (index + version), which does not fit in a
+    // light userdata on 32-bit targets such as Emscripten. Use full userdata
+    // so native and wasm share the same representation.
     static int toLua(lua_State* L, ecs::Entity value) {
-        static_assert(sizeof(void*) == sizeof(ecs::Entity));
-        union { void* ptr; ecs::Entity e; }u{};
-        u.e = value;
-        lua_pushlightuserdata(L, u.ptr);
+        auto* ptr = static_cast<ecs::Entity*>(lua_newuserdatauv(L, sizeof(ecs::Entity), 0));
+        *ptr = value;
+        luaL_setmetatable(L, "entity");
         return 1;
     }
     static ecs::Entity fromLua(lua_State* L, int idx) {
-        static_assert(sizeof(void*) == sizeof(ecs::Entity));
-        if (!lua_islightuserdata(L, idx))
+        // A null light userdata is still pushed by Environment when creating
+        // the shared metatable; treat it (and non-userdata) as an empty entity.
+        if (lua_islightuserdata(L, idx) || !lua_isuserdata(L, idx))
             return {};
-        union { void* ptr; ecs::Entity e; }u{};
-        u.ptr = lua_touserdata(L, idx);
-        return u.e;
+        return *static_cast<ecs::Entity*>(lua_touserdata(L, idx));
     }
 };
 

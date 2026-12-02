@@ -3,24 +3,14 @@
 #include <stringutil/sha1.h>
 #include <random.h>
 #include <logging.h>
-#ifdef EMSCRIPTEN
-#include <sys/types.h>
-#include <sys/socket.h>
-#include <unistd.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <string.h>
-#include <fcntl.h>
-#include <errno.h>
-#include <netdb.h>
-#include <stdio.h>
-#include <poll.h>
+#ifdef SP_WEBSOCKET_EMSCRIPTEN
+#include <emscripten/websocket.h>
 #endif
 
 namespace sp {
 namespace io {
 namespace http {
-#ifndef EMSCRIPTEN
+#ifndef SP_WEBSOCKET_EMSCRIPTEN
 namespace websocket {
     static constexpr int fin_mask = 0x80;
     static constexpr int rsv_mask = 0x70;
@@ -42,7 +32,9 @@ namespace websocket {
 
 Websocket::Websocket()
 {
+#ifndef SP_WEBSOCKET_EMSCRIPTEN
     socket = std::make_unique<network::TcpSocket>();
+#endif
 }
 
 Websocket::Websocket(Websocket&& other)
@@ -52,18 +44,29 @@ Websocket::Websocket(Websocket&& other)
 
 Websocket::~Websocket()
 {
-#ifdef EMSCRIPTEN
     close();
-#endif
 }
 
 Websocket& Websocket::operator=(Websocket&& other)
 {
     state = other.state;
-#ifdef EMSCRIPTEN
+    sub_protocol = std::move(other.sub_protocol);
+    binary_frames = other.binary_frames;
+#ifdef SP_WEBSOCKET_EMSCRIPTEN
     socket_handle = other.socket_handle;
+    received_messages = std::move(other.received_messages);
     other.socket_handle = -1;
     other.state = State::Disconnected;
+    other.received_messages.clear();
+    //The callbacks receive the Websocket pointer as user data; re-register them
+    //so they keep pointing at this object after the move.
+    if (socket_handle > 0)
+    {
+        emscripten_websocket_set_onopen_callback(socket_handle, this, onOpen);
+        emscripten_websocket_set_onerror_callback(socket_handle, this, onError);
+        emscripten_websocket_set_onclose_callback(socket_handle, this, onClose);
+        emscripten_websocket_set_onmessage_callback(socket_handle, this, onMessage);
+    }
 #else
     websock_key = std::move(other.websock_key);
     socket = std::move(other.socket);
@@ -77,10 +80,32 @@ Websocket& Websocket::operator=(Websocket&& other)
 
 void Websocket::setHeader(const string& key, const string& value)
 {
-#ifdef EMSCRIPTEN
+#ifdef SP_WEBSOCKET_EMSCRIPTEN
     LOG(Error, "[sp-websocket] Tried to set a header on a websocket in web build, which is impossible.");
 #else
     headers[key] = value;
+#endif
+}
+
+void Websocket::setSubProtocol(const string& protocol)
+{
+    sub_protocol = protocol;
+}
+
+void Websocket::setBinary(bool enabled)
+{
+    binary_frames = enabled;
+}
+
+size_t Websocket::getBufferedAmount()
+{
+#ifdef SP_WEBSOCKET_EMSCRIPTEN
+    size_t amount = 0;
+    if (socket_handle > 0)
+        emscripten_websocket_get_buffered_amount(socket_handle, &amount);
+    return amount;
+#else
+    return 0;
 #endif
 }
 
@@ -98,15 +123,17 @@ bool Websocket::connect(const string& url)
         scheme = Scheme::Https;
     }
     int end_of_hostname = url.find("/", scheme_length);
+    if (end_of_hostname == -1)
+        end_of_hostname = static_cast<int>(url.size());
+    //sp::string::substr takes [start, endpos), like Python slices.
     string hostname = url.substr(scheme_length, end_of_hostname);
-    int port = 80;
+    int port = scheme == Scheme::Https ? 443 : 80;
     if (hostname.find(":") != -1)
     {
         port = hostname.substr(hostname.find(":") + 1).toInt();
         hostname = hostname.substr(0, hostname.find(":"));
     }
-    string path = url.substr(end_of_hostname);
-
+    string path = end_of_hostname < static_cast<int>(url.size()) ? url.substr(end_of_hostname) : string("/");
     return connect(hostname, port, path, scheme);
 }
 
@@ -117,27 +144,31 @@ bool Websocket::connect(const string& hostname, int port, const string& path, Sc
     if (scheme == Scheme::Auto)
         scheme = port == 443 ? Scheme::Https : Scheme::Http;
 
-#ifdef EMSCRIPTEN
-    struct sockaddr_in server_addr;
-    struct hostent* he = gethostbyname((hostname + path).c_str());
-    if (!he)
-        return false;
-    server_addr.sin_family = AF_INET;
-    server_addr.sin_addr.s_addr = *(u_long *)he->h_addr_list[0];
-    server_addr.sin_port = htons(port);
+#ifdef SP_WEBSOCKET_EMSCRIPTEN
+    //The browser owns the socket. emscripten_websocket_new() connects
+    //asynchronously; the open/error/close callbacks below drive the state.
+    EmscriptenWebSocketCreateAttributes attributes;
+    emscripten_websocket_init_create_attributes(&attributes);
+    string url = (scheme == Scheme::Https ? "wss://" : "ws://") + hostname + ":" + string(port) + path;
+    string protocol = sub_protocol.empty() ? string("chat") : sub_protocol;
+    attributes.url = url.c_str();
+    attributes.protocols = protocol.c_str();
+    attributes.createOnMainThread = true;
 
-    socket_handle = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (socket_handle == -1)
-        return false;
-    fcntl(socket_handle, F_SETFL, O_NONBLOCK);
-    if (::connect(socket_handle, reinterpret_cast<const sockaddr*>(&server_addr), sizeof(server_addr)))
+    socket_handle = emscripten_websocket_new(&attributes);
+    if (socket_handle <= 0)
     {
-        if (errno != EAGAIN && errno != EINPROGRESS)
-        {
-            close();
-            return false;
-        }
+        //Negative results are EMSCRIPTEN_RESULT error codes, 0 means failure.
+        LOG(Warning, "[sp-websocket] Failed to create browser websocket, result=", socket_handle);
+        socket_handle = -1;
+        state = State::Disconnected;
+        return false;
     }
+
+    emscripten_websocket_set_onopen_callback(socket_handle, this, onOpen);
+    emscripten_websocket_set_onerror_callback(socket_handle, this, onError);
+    emscripten_websocket_set_onclose_callback(socket_handle, this, onClose);
+    emscripten_websocket_set_onmessage_callback(socket_handle, this, onMessage);
     state = State::Connecting;
 #else
     if (scheme == Scheme::Https)
@@ -166,7 +197,7 @@ bool Websocket::connect(const string& hostname, int port, const string& path, Sc
         "Upgrade: websocket\r\n"
         "Sec-Websocket-Version: 13\r\n"
         "Sec-Websocket-Key: " + websock_key + "\r\n"
-        "Sec-WebSocket-Protocol: chat\r\n"
+        "Sec-WebSocket-Protocol: " + (sub_protocol.empty() ? string("chat") : sub_protocol) + "\r\n"
         "Pragma: no-cache\r\n";
 
     for (auto& it : headers)
@@ -183,14 +214,19 @@ bool Websocket::connect(const string& hostname, int port, const string& path, Sc
 
 void Websocket::close()
 {
-#ifdef EMSCRIPTEN
-    if (socket_handle != -1)
+#ifdef SP_WEBSOCKET_EMSCRIPTEN
+    if (socket_handle > 0)
     {
-        ::close(socket_handle);
+        //close() is "eager read, lazy write": pending outbound data still
+        //transfers. delete() releases the handle and its JS object.
+        emscripten_websocket_close(socket_handle, 1000, "close");
+        emscripten_websocket_delete(socket_handle);
         socket_handle = -1;
     }
+    received_messages.clear();
 #else
-    socket->close();
+    if (socket)
+        socket->close();
     buffer.clear();
     received_fragment.clear();
 #endif
@@ -213,22 +249,41 @@ void Websocket::send(const io::DataBuffer& data_buffer)
 {
     if (state != State::Operational) return;
 
-#ifdef EMSCRIPTEN
-    ::send(socket_handle, data_buffer.getData(), data_buffer.getDataSize(), 0);
+#ifdef SP_WEBSOCKET_EMSCRIPTEN
+    if (data_buffer.getDataSize() == 0) return;
+    if (binary_frames)
+    {
+        emscripten_websocket_send_binary(socket_handle, const_cast<void*>(data_buffer.getData()), data_buffer.getDataSize());
+    }
+    else
+    {
+        //emscripten_websocket_send_utf8_text() sends a NUL terminated string.
+        string text(static_cast<const char*>(data_buffer.getData()), data_buffer.getDataSize());
+        emscripten_websocket_send_utf8_text(socket_handle, text.c_str());
+    }
 #else
+    const int opcode = binary_frames ? websocket::opcode_binary : websocket::opcode_text;
+    //Client-to-server frames must be masked (RFC 6455 5.3); servers close the
+    //connection on unmasked frames.
+    uint8_t mask_key[4] = {
+        uint8_t(irandom(0, 255)),
+        uint8_t(irandom(0, 255)),
+        uint8_t(irandom(0, 255)),
+        uint8_t(irandom(0, 255)),
+    };
     if (data_buffer.getDataSize() < websocket::payload_length_16bit)
     {
         uint8_t header[] = {
-            websocket::fin_mask | websocket::opcode_text,
-            uint8_t(data_buffer.getDataSize()),
+            uint8_t(websocket::fin_mask | opcode),
+            uint8_t(websocket::mask_mask | data_buffer.getDataSize()),
         };
         socket->send(header, sizeof(header));
     }
     else if (data_buffer.getDataSize() < (1 << 16))
     {
         uint8_t header[] = {
-            websocket::fin_mask | websocket::opcode_text,
-            websocket::payload_length_16bit,
+            uint8_t(websocket::fin_mask | opcode),
+            uint8_t(websocket::mask_mask | websocket::payload_length_16bit),
             uint8_t((data_buffer.getDataSize() >> 8) & 0xFF),
             uint8_t(data_buffer.getDataSize() & 0xFF),
         };
@@ -237,8 +292,8 @@ void Websocket::send(const io::DataBuffer& data_buffer)
     else
     {
         uint8_t header[] = {
-            websocket::fin_mask | websocket::opcode_text,
-            websocket::payload_length_64bit,
+            uint8_t(websocket::fin_mask | opcode),
+            uint8_t(websocket::mask_mask | websocket::payload_length_64bit),
             0, 0, 0, 0,
             uint8_t((data_buffer.getDataSize() >> 24) & 0xFF),
             uint8_t((data_buffer.getDataSize() >> 16) & 0xFF),
@@ -248,7 +303,12 @@ void Websocket::send(const io::DataBuffer& data_buffer)
         socket->send(header, sizeof(header));
     }
 
-    socket->send(data_buffer.getData(), data_buffer.getDataSize());
+    socket->send(mask_key, sizeof(mask_key));
+    std::vector<uint8_t> masked_payload(data_buffer.getDataSize());
+    const uint8_t* payload = static_cast<const uint8_t*>(data_buffer.getData());
+    for (unsigned int n = 0; n < data_buffer.getDataSize(); n++)
+        masked_payload[n] = payload[n] ^ mask_key[n % 4];
+    socket->send(masked_payload.data(), masked_payload.size());
 #endif
 }
 
@@ -258,20 +318,11 @@ bool Websocket::receive(io::DataBuffer& data_buffer)
 
     if (state == State::Operational)
     {
-#ifdef EMSCRIPTEN
-        char buffer[4096];
-        size_t buffer_size = recv(socket_handle, buffer, sizeof(buffer), 0);
-        if (buffer_size < 0)
-        {
-            if (errno != EAGAIN && errno != EWOULDBLOCK)
-                close();
-            return false;
-        }
-        if (buffer_size > 0)
-        {
-            data_buffer.appendRaw(buffer, buffer_size);
-            return true;
-        }
+#ifdef SP_WEBSOCKET_EMSCRIPTEN
+        if (received_messages.empty()) return false;
+        data_buffer = std::move(received_messages.front());
+        received_messages.erase(received_messages.begin());
+        return true;
 #else
         while (true)
         {
@@ -305,6 +356,14 @@ bool Websocket::receive(io::DataBuffer& data_buffer)
                 payload_length |= uint8_t(buffer[index++]) << 16;
                 payload_length |= uint8_t(buffer[index++]) << 8;
                 payload_length |= uint8_t(buffer[index++]);
+            }
+
+            if (payload_length > max_message_size
+                || uint64_t(received_fragment.size()) + payload_length > max_message_size)
+            {
+                LOG(Warning, "[sp-websocket] Closing client websocket, message exceeds the 1 MiB limit.");
+                close();
+                return false;
             }
 
             uint8_t mask_values[4] = {0, 0, 0, 0};
@@ -387,19 +446,14 @@ bool Websocket::receive(string& output)
 
 void Websocket::updateReceiveBuffer()
 {
-#ifdef EMSCRIPTEN
-    if (state == State::Connecting)
+#ifdef SP_WEBSOCKET_EMSCRIPTEN
+    //State transitions and inbound messages are delivered by the browser
+    //callbacks; polling only performs deferred teardown so we never delete the
+    //socket from inside its own callback.
+    if (close_requested)
     {
-        struct pollfd pfd[1];
-        pfd[0].fd = socket_handle;
-        pfd[0].events = POLLIN | POLLOUT;
-        pfd[0].revents = 0;
-
-        if (poll(pfd, 1, 0))
-        {
-            if (pfd[0].revents & POLLOUT) state = State::Operational;
-            else if (pfd[0].revents & POLLIN) close();
-        }
+        close_requested = false;
+        close();
     }
 #else
     char receive_buffer[4096];
@@ -469,6 +523,53 @@ void Websocket::updateReceiveBuffer()
     }
 #endif
 }
+
+#ifdef SP_WEBSOCKET_EMSCRIPTEN
+bool Websocket::onOpen(int, const EmscriptenWebSocketOpenEvent*, void* user_data)
+{
+    auto* self = static_cast<Websocket*>(user_data);
+    if (self)
+        self->state = State::Operational;
+    return true;
+}
+
+bool Websocket::onError(int, const EmscriptenWebSocketErrorEvent*, void* user_data)
+{
+    auto* self = static_cast<Websocket*>(user_data);
+    if (self)
+    {
+        self->state = State::Disconnected;
+        self->received_messages.clear();
+    }
+    return true;
+}
+
+bool Websocket::onClose(int, const EmscriptenWebSocketCloseEvent*, void* user_data)
+{
+    auto* self = static_cast<Websocket*>(user_data);
+    if (self)
+    {
+        self->state = State::Disconnected;
+        self->received_messages.clear();
+    }
+    return true;
+}
+
+bool Websocket::onMessage(int, const EmscriptenWebSocketMessageEvent* event, void* user_data)
+{
+    auto* self = static_cast<Websocket*>(user_data);
+    if (!self || !event)
+        return true;
+    if (event->numBytes > max_message_size)
+    {
+        //Reject oversized messages, but defer teardown to updateReceiveBuffer().
+        self->close_requested = true;
+        return true;
+    }
+    self->received_messages.emplace_back(event->data, event->data + event->numBytes);
+    return true;
+}
+#endif
 
 }//namespace http
 }//namespace io

@@ -17,7 +17,13 @@ option(WARNING_IS_ERROR "Enable warning as errors." OFF)
 option(SHARED_SP "Build SeriousProton as a shared library, to speed up mingw linking times" OFF)
 option(WITH_SSL "Enable SSL/TLS support via OpenSSL" OFF)
 # SDL3 GPU is the sole renderer (OpenGL context creation has been removed).
-set(WITH_SDL_GPU ON)
+# Headless/client-only and pre-renderer web builds can disable it to avoid
+# building the shader toolchain and GPU sources.
+option(WITH_SDL_GPU "Enable SDL3 GPU rendering" ON)
+# Experimental WebGPU backend for browser builds. This needs an SDL3 commit
+# newer than any release tag as of 2026-12-01, so it is opt-in and only changes
+# the SDL3 pin for Emscripten builds.
+option(WITH_WEBGPU "Enable the experimental SDL3 WebGPU backend (web builds)" OFF)
 # Anisotropic texture filtering requires Vulkan's samplerAnisotropy feature.
 # Disable on targets where that optional feature is unavailable (e.g. Android).
 option(WITH_ANISOTROPY "Enable anisotropic texture filtering" ON)
@@ -36,11 +42,23 @@ include("cmake/DrMingw.cmake")
 
 #--------------------------------Dependencies----------------------------------
 include(FetchContent)
+if(EMSCRIPTEN AND WITH_WEBGPU)
+    # Exact commit: the experimental WebGPU SDL_GPU backend is not in any
+    # release tag yet. Keep native builds on the stable release tag.
+    set(SDL3_GIT_TAG "f9d0f07eca8a680eb389aca0013e0c13b812af40")
+    set(SDL3_GIT_SHALLOW OFF)
+    set(SDL_GPU ON CACHE BOOL "" FORCE)
+    set(SDL_WEBGPU ON CACHE BOOL "" FORCE)
+    set(SDL_WEBGPU_EMSCRIPTEN ON CACHE BOOL "" FORCE)
+else()
+    set(SDL3_GIT_TAG "release-3.4.20")
+    set(SDL3_GIT_SHALLOW TRUE)
+endif()
 FetchContent_Declare(
     SDL3
     GIT_REPOSITORY https://github.com/libsdl-org/SDL
-    GIT_TAG release-3.4.20
-    GIT_SHALLOW TRUE
+    GIT_TAG ${SDL3_GIT_TAG}
+    GIT_SHALLOW ${SDL3_GIT_SHALLOW}
 )
 FetchContent_GetProperties(SDL3)
 if(NOT SDL3_POPULATED)
@@ -102,7 +120,10 @@ if(WITH_SDL_GPU)
     set(ENABLE_GLSLANG_JS OFF CACHE BOOL "" FORCE)
     set(ENABLE_HLSL OFF CACHE BOOL "" FORCE)
     set(ENABLE_OPT OFF CACHE BOOL "" FORCE)
-    set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+    # glslang's test suite is not built. Keep this directory-scoped so the
+    # OFF value does not leak into the parent project's CTest configuration
+    # (and silently disable EmptyEpsilon's tests).
+    set(BUILD_TESTING OFF)
     FetchContent_Declare(
         glslang
         GIT_REPOSITORY https://github.com/KhronosGroup/glslang
@@ -169,6 +190,12 @@ else()
 endif()
 
 add_subdirectory(libs/box2d)
+if(EMSCRIPTEN)
+    # Box2D selects its SSE2 path for B2_CPU_WASM, but Emscripten does not
+    # define __SSE2__ unless SIMD is requested. Use the scalar path so the
+    # client works on browsers without WebAssembly SIMD.
+    target_compile_definitions(box2d PRIVATE BOX2D_DISABLE_SIMD)
+endif()
 
 add_subdirectory(libs/lua)
 
@@ -283,6 +310,7 @@ set(source_files #All SeriousProton's objects to compile
     src/io/network/tcpListener.cpp
     src/io/network/streamSocket.cpp
     src/io/network/tcpSocket.cpp
+    src/io/network/websocketStreamSocket.cpp
     src/io/network/udpSocket.cpp
     src/io/http/request.cpp
     src/io/http/server.cpp
@@ -326,6 +354,7 @@ set(source_files #All SeriousProton's objects to compile
     src/io/network/tcpListener.h
     src/io/network/streamSocket.h
     src/io/network/tcpSocket.h
+    src/io/network/websocketStreamSocket.h
     src/io/network/udpSocket.h
     src/logging.h
     src/multiplayer_client.h
@@ -377,6 +406,13 @@ set(source_files #All SeriousProton's objects to compile
 )
 if(WITH_SDL_GPU)
     list(APPEND source_files ${sp_gpu_headers})
+endif()
+
+if(NOT EMSCRIPTEN)
+    list(APPEND source_files
+        src/io/http/websocketServer.cpp
+        src/io/http/websocketServer.h
+    )
 endif()
 
 if(STEAMSDK)
@@ -443,6 +479,14 @@ target_compile_definitions(seriousproton_deps
         SDL_FUNCTION_POINTER_IS_VOID_POINTER=1
         SP_WITH_SDL_GPU=1
         SP_WITH_ANISOTROPY=$<BOOL:${WITH_ANISOTROPY}>
+        # Emscripten predefines __EMSCRIPTEN__, but parts of the codebase use
+        # the shorter EMSCRIPTEN spelling for platform guards. Define both so
+        # the same source behaves consistently.
+        $<$<BOOL:${EMSCRIPTEN}>:EMSCRIPTEN=1>
+        # Headless wasm has no browser/keyboard globals; avoid SDL key-name
+        # lookups during static keybinding construction.
+        $<$<BOOL:${EE_WASM_HEADLESS}>:EE_WASM_HEADLESS=1>
+        $<$<BOOL:${WITH_WEBGPU}>:SP_WITH_WEBGPU=1>
         $<$<BOOL:${MSVC}>:NOMINMAX;_CRT_SECURE_NO_WARNINGS>
         $<$<CONFIG:Debug>:DEBUG>
         # Windows: Backwards compatibility with Win7 SP1: https://docs.microsoft.com/en-us/cpp/porting/modifying-winver-and-win32-winnt

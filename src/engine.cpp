@@ -13,6 +13,9 @@
 #include <typeinfo>
 #include <unordered_map>
 #include <SDL3/SDL.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 #if defined(__GNUG__) || defined(__clang__)
 #include <cxxabi.h>
@@ -90,7 +93,7 @@ void initSteamAPI()
 }
 #endif
 
-Engine::Engine()
+Engine::Engine(bool init_subsystems)
 {
     engine = this;
 
@@ -151,17 +154,23 @@ Engine::Engine()
     }
 #endif // WIN32
 
-    SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
-    // Enable mouse events on focus-grabbing clicks for multimonitor mode.
-    SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
-    SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
-    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD | SDL_INIT_HAPTIC))
+    if (init_subsystems)
     {
-        const char* sdl_error{SDL_GetError()};
-        LOG(Error, "[sp-engine] SDL error in Engine initialization: ", sdl_error);
+        SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
+        // Enable mouse events on focus-grabbing clicks for multimonitor mode.
+        SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
+        SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+        SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     }
-    SDL_HideCursor();
+    if (init_subsystems)
+    {
+        if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD | SDL_INIT_HAPTIC))
+        {
+            const char* sdl_error{SDL_GetError()};
+            LOG(Error, "[sp-engine] SDL error in Engine initialization: ", sdl_error);
+        }
+        SDL_HideCursor();
+    }
 
     atexit(SDL_Quit);
 
@@ -190,8 +199,121 @@ P<PObject> Engine::getObject(string name)
     return objectMap[name];
 }
 
+Engine::EngineTiming Engine::update(float update_delta)
+{
+    EngineTiming engine_timing;
+    sp::SystemStopwatch engine_timing_stopwatch;
+
+    // Collect timings for engine systems and server_update, if enabled.
+    // Otherwise, just update them.
+    if (collect_engine_timing)
+    {
+        foreach (Updatable, u, updatableList)
+        {
+            auto& u_deref = **u;
+            auto name = demangle(typeid(u_deref).name());
+            u->update(update_delta);
+            engine_timing["update:" + name] = engine_timing_stopwatch.restart();
+        }
+
+        for (auto system : systems)
+        {
+            system->update(update_delta);
+            engine_timing[demangle(typeid(*system).name())] = engine_timing_stopwatch.restart();
+        }
+
+        sp::CollisionSystem::update(update_delta);
+        engine_timing["collision"] = engine_timing_stopwatch.restart();
+        elapsed_time += update_delta;
+
+        engine_timing["server_update"] = 0.0f;
+        if (game_server.isAlive()) engine_timing["server_update"] = game_server->getUpdateTime();
+    }
+    else
+    {
+        foreach (Updatable, u, updatableList) u->update(update_delta);
+        for (auto system : systems) system->update(update_delta);
+        sp::CollisionSystem::update(update_delta);
+        elapsed_time += update_delta;
+    }
+
+    soundManager->updateTick();
+#ifdef STEAMSDK
+    // Dispatch Steam callbacks and call results to registered listeners.
+    SteamAPI_RunCallbacks();
+#endif
+
+    frames_run++;
+    if (frame_count_limit > 0 && frames_run >= frame_count_limit)
+        running = false;
+
+    last_engine_timing = engine_timing;
+    return engine_timing;
+}
+
+#ifdef __EMSCRIPTEN__
+void Engine::emscriptenFrame()
+{
+    if (!running)
+    {
+        emscripten_cancel_main_loop();
+        emscripten_force_exit(0);
+        return;
+    }
+
+    // SDL_PollEvent can touch browser input state; only pump it when a window
+    // exists. Headless wasm clients (Node or DOM-only) have no SDL window.
+    if (Window::all_windows.size() > 0)
+    {
+        SDL_Event event;
+        while (SDL_PollEvent(&event))
+            handleEvent(event);
+    }
+
+    static double last_time_ms = emscripten_get_now();
+    const double now_ms = emscripten_get_now();
+    float delta = static_cast<float>((now_ms - last_time_ms) / 1000.0);
+    last_time_ms = now_ms;
+
+    if (fixed_timestep > 0.0f)
+        delta = fixed_timestep;
+    else
+        delta = std::clamp(delta, 0.0f, 0.5f);
+    delta *= game_speed;
+
+    EngineTiming engine_timing = update(delta);
+
+    if (Window::all_windows.size() > 0)
+    {
+        sp::SystemStopwatch render_stopwatch;
+        for (auto window : Window::all_windows) window->render();
+        if (collect_engine_timing)
+            engine_timing["rendering"] = render_stopwatch.restart();
+        for (auto window : Window::all_windows) window->swapBuffers();
+        last_engine_timing = engine_timing;
+        sp::io::Keybinding::allPostUpdate();
+    }
+
+    if (!running)
+    {
+        emscripten_cancel_main_loop();
+        emscripten_force_exit(0);
+    }
+}
+#endif
+
 void Engine::runMainLoop()
 {
+#ifdef __EMSCRIPTEN__
+    // The browser event loop must be allowed to run so WebSocket callbacks,
+    // input events, and audio unlock can fire. Driving update() from a native
+    // while() loop would starve them.
+    emscripten_set_main_loop_arg([](void* arg) {
+        static_cast<Engine*>(arg)->emscriptenFrame();
+    }, this, 60, 1);
+    return;
+#endif
+
     // There are no windows, so assume headless.
     if (Window::all_windows.size() == 0)
     {
@@ -213,55 +335,17 @@ void Engine::runMainLoop()
 #endif
 
             auto realtime_delta = frame_timer.restart();
-            auto update_delta = realtime_delta;
-            // Floor attempts to prevent simulation from moving faster than
-            // wall clock. TODO: Fixed timestep
-            update_delta = std::clamp(update_delta, 0.0000001f, 0.5f) * game_speed;
+            auto update_delta = fixed_timestep > 0.0f
+                ? fixed_timestep
+                : std::clamp(realtime_delta, 0.0000001f, 0.5f);
+            update_delta *= game_speed;
 
-            EngineTiming engine_timing;
-            sp::SystemStopwatch engine_timing_stopwatch;
+            update(update_delta);
 
-            // Collect timings for engine systems and server_update, if enabled.
-            // Otherwise, just update them.
-            if (collect_engine_timing)
-            {
-                foreach (Updatable, u, updatableList)
-                {
-                    auto& u_deref = **u;
-                    auto name = demangle(typeid(u_deref).name());
-                    u->update(update_delta);
-                    engine_timing["update:" + name] = engine_timing_stopwatch.restart();
-                }
-
-                for (auto system : systems)
-                {
-                    system->update(update_delta);
-                    engine_timing[demangle(typeid(*system).name())] = engine_timing_stopwatch.restart();
-                }
-
-                sp::CollisionSystem::update(update_delta);
-                engine_timing["collision"] = engine_timing_stopwatch.restart();
-                elapsed_time += update_delta;
-
-                engine_timing["server_update"] = 0.0f;
-                if (game_server.isAlive()) engine_timing["server_update"] = game_server->getUpdateTime();
-            }
-            else
-            {
-                foreach (Updatable, u, updatableList) u->update(update_delta);
-                for (auto system : systems) system->update(update_delta);
-                sp::CollisionSystem::update(update_delta);
-                elapsed_time += update_delta;
-            }
-
-            last_engine_timing = engine_timing;
-            soundManager->updateTick();
-#ifdef STEAMSDK
-            // Dispatch Steam callbacks and call results to registered listeners
-            SteamAPI_RunCallbacks();
-#endif
-            // Lock headless "frame rate" to 60.
-            std::this_thread::sleep_for(std::chrono::duration<float>(0.016667f - realtime_delta));
+            // Lock headless "frame rate" to 60. Deterministic stepping must
+            // not sleep: the caller controls how fast time advances.
+            if (fixed_timestep <= 0.0f)
+                std::this_thread::sleep_for(std::chrono::duration<float>(std::max(0.0f, 0.016667f - realtime_delta)));
         }
     }
     // Otherwise, assume EE isn't running headless.
@@ -292,61 +376,21 @@ void Engine::runMainLoop()
             // Never floor delta: at very high frame rates a 1 ms floor makes
             // game time advance faster than wall time, which changes scenario
             // clocks and simulation speed with render load.
-            delta = std::clamp(delta, 0.0f, 0.5f) * game_speed;
-            EngineTiming engine_timing;
-            sp::SystemStopwatch engine_timing_stopwatch;
+            delta = std::clamp(delta, 0.0f, 0.5f);
+            if (fixed_timestep > 0.0f) delta = fixed_timestep;
+            delta *= game_speed;
 
-            // Collect Updatable, system, and collision timings if engine timing
-            // collection is enabled. Otherwise, just update them.
-            if (collect_engine_timing)
-            {
-                foreach (Updatable, u, updatableList)
-                {
-                    auto& u_deref = **u;
-                    auto name = demangle(typeid(u_deref).name());
-                    u->update(delta);
-                    engine_timing["update:" + name] = engine_timing_stopwatch.restart();
-                }
-
-                for (auto system : systems)
-                {
-                    system->update(delta);
-                    engine_timing[demangle(typeid(*system).name())] = engine_timing_stopwatch.restart();
-                }
-
-                elapsed_time += delta;
-                sp::CollisionSystem::update(delta);
-                engine_timing["collision"] = engine_timing_stopwatch.restart();
-            }
-            else
-            {
-                foreach (Updatable, u, updatableList) u->update(delta);
-                for (auto system : systems) system->update(delta);
-                elapsed_time += delta;
-                sp::CollisionSystem::update(delta);
-            }
-
-            soundManager->updateTick();
-#ifdef STEAMSDK
-            SteamAPI_RunCallbacks();
-#endif
+            EngineTiming engine_timing = update(delta);
 
             // Clear the window.
+            sp::SystemStopwatch render_stopwatch;
             for (auto window : Window::all_windows) window->render();
 
-            // Collect rendering and server_update timings if engine timing
-            // collection is enabled. Otherwise, just update the window.
+            // Collect rendering timing if engine timing collection is enabled.
             if (collect_engine_timing)
-            {
-                engine_timing["rendering"] = engine_timing_stopwatch.restart();
-                for (auto window : Window::all_windows) window->swapBuffers();
-                engine_timing_stopwatch.restart(); // skip vsync interval in timing
+                engine_timing["rendering"] = render_stopwatch.restart();
 
-                engine_timing["server_update"] = 0.0f;
-                if (game_server.isAlive())
-                    engine_timing["server_update"] = game_server->getUpdateTime();
-            }
-            else for (auto window : Window::all_windows) window->swapBuffers();
+            for (auto window : Window::all_windows) window->swapBuffers();
 
             last_engine_timing = engine_timing;
 
@@ -419,7 +463,7 @@ void Engine::handleEvent(SDL_Event& event)
 #ifdef __EMSCRIPTEN__
         if (!audio_started)
         {
-            sp::audio::AudioSource::startAudioSystem();
+            sp::audio::Source::startAudioSystem();
             audio_started = true;
         }
 #endif
@@ -433,7 +477,7 @@ void Engine::handleEvent(SDL_Event& event)
 #ifdef __EMSCRIPTEN__
         if (!audio_started)
         {
-            sp::audio::AudioSource::startAudioSystem();
+            sp::audio::Source::startAudioSystem();
             audio_started = true;
         }
 #endif

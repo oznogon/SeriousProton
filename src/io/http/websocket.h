@@ -4,8 +4,18 @@
 #include <nonCopyable.h>
 #include <io/network/tcpSocket.h>
 #include <unordered_map>
+#include <vector>
 
-#ifndef EMSCRIPTEN
+//EMSCRIPTEN is the define used elsewhere in SeriousProton, but emscripten's
+//compiler only predefines __EMSCRIPTEN__. Accept both so the browser backend
+//is selected in a plain emcc build too.
+#if defined(EMSCRIPTEN) || defined(__EMSCRIPTEN__)
+#define SP_WEBSOCKET_EMSCRIPTEN 1
+#endif
+
+#ifdef SP_WEBSOCKET_EMSCRIPTEN
+#include <emscripten/websocket.h>
+#else
 #include <memory>
 #endif
 
@@ -39,6 +49,18 @@ public:
 
     void setHeader(const string& key, const string& value);
 
+    ///Subprotocol advertised in the Sec-WebSocket-Protocol handshake header.
+    ///An empty value keeps the historical "chat" subprotocol used by the
+    ///native engine, so existing callers are unaffected.
+    void setSubProtocol(const string& protocol);
+    ///Send binary frames instead of text frames. Defaults to false to preserve
+    ///the historical native behaviour. WebsocketStreamSocket enables this.
+    void setBinary(bool enabled);
+
+    ///Number of bytes still queued in the underlying transport. Native builds
+    ///return 0 because TcpSocket queues internally and never drops data.
+    size_t getBufferedAmount();
+
     bool isConnected();
     bool isConnecting();
 
@@ -50,6 +72,10 @@ public:
 private:
     void updateReceiveBuffer();
 
+    //Maximum message size accepted from the peer. Larger messages close the
+    //socket instead of being buffered (see docs/web/contracts.md).
+    static constexpr size_t max_message_size = 1024 * 1024;
+
     enum class State
     {
         Disconnected,
@@ -57,8 +83,18 @@ private:
         Operational,
     } state = State::Disconnected;
 
-#ifdef EMSCRIPTEN
+#ifdef SP_WEBSOCKET_EMSCRIPTEN
+    static bool onOpen(int event_type, const EmscriptenWebSocketOpenEvent* event, void* user_data);
+    static bool onError(int event_type, const EmscriptenWebSocketErrorEvent* event, void* user_data);
+    static bool onClose(int event_type, const EmscriptenWebSocketCloseEvent* event, void* user_data);
+    static bool onMessage(int event_type, const EmscriptenWebSocketMessageEvent* event, void* user_data);
+
     int socket_handle = -1;
+    std::vector<std::vector<uint8_t>> received_messages;
+    //Set from a JS callback when the socket must be torn down. Deleting the
+    //emscripten websocket from inside its own callback is avoided; close()
+    //runs on the next poll instead.
+    bool close_requested = false;
 #else
     string websock_key;
     std::unique_ptr<sp::io::network::TcpSocket> socket;
@@ -66,6 +102,8 @@ private:
     std::vector<uint8_t> received_fragment;
     std::unordered_map<string, string> headers;
 #endif
+    string sub_protocol;
+    bool binary_frames = false;
 };
 
 }//namespace http

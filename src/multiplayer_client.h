@@ -62,6 +62,9 @@ private:
     DisconnectReason disconnect_reason{ DisconnectReason::Unknown };
 public:
     GameClient(int version_number, sp::io::network::Address server, int port_nr = DEFAULT_SERVER_PORT);
+    // Connect using an already-created transport (for example a WebSocket
+    // stream in a browser build). Takes ownership of the socket.
+    GameClient(int version_number, std::unique_ptr<sp::io::network::StreamSocket> socket);
 #ifdef STEAMSDK
     GameClient(int version_number, uint64_t steam_id);
 #endif

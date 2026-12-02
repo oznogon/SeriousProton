@@ -37,6 +37,15 @@ bool compileShaderStages(SDL_GPUDevice* device, const char* name,
     const uint32_t* vert_spv, size_t vert_words,
     const uint32_t* frag_spv, size_t frag_words,
     ShaderStages& out);
+
+// WebGPU variant: SPIR-V is used only for reflection/resource counts, while the
+// actual SDL_GPUShaders are created from WGSL text. Available when the pinned
+// SDL3 has the experimental WebGPU backend.
+bool compileShaderStagesWGSL(SDL_GPUDevice* device, const char* name,
+    const char* vert_wgsl, const char* frag_wgsl,
+    const uint32_t* vert_spv, size_t vert_words,
+    const uint32_t* frag_spv, size_t frag_words,
+    ShaderStages& out);
 void releaseShaderStages(SDL_GPUDevice* device, ShaderStages& stages);
 
 } // namespace gpu

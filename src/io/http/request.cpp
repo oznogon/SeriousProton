@@ -71,7 +71,7 @@ Request::Response Request::request(const string& method, const string& path, con
     string url = scheme == Scheme::Http ? "http://" : "https://";
     url += headers["Host"];
     if ((scheme == Scheme::Http && port != 80) || (scheme == Scheme::Https && port != 443))
-        url += ":" + sp::string(port);
+        url += ":" + string(port);
     url += path;
 
     Response response;

@@ -18,6 +18,8 @@
 #endif
 #include <typeinfo>
 #include <unordered_map>
+#include <cstdio>
+#include <cstdlib>
 
 static string demangle(const char* mangled_name)
 {
@@ -69,6 +71,19 @@ GameServer::GameServer(string server_name, int version_number, int listen_port)
         return;
     }
 
+    // Readiness signal for automated tests. The port file lets a test process
+    // wait for the listener without polling a hard-coded port. Harmless in
+    // normal play.
+    LOG(Info, "[sp-gameserver] SERVER_READY port=", listen_port);
+    if (const char* port_file = getenv("EE_TEST_PORT_FILE"))
+    {
+        if (FILE* f = fopen(port_file, "w"))
+        {
+            fprintf(f, "%d\n", listen_port);
+            fclose(f);
+        }
+    }
+
     listen_socket.setBlocking(false);
     new_socket = std::make_unique<sp::io::network::TcpSocket>();
     if (!broadcast_listen_socket.bind(static_cast<uint16_t>(listen_port)))
@@ -90,6 +105,23 @@ GameServer::~GameServer()
 {
     destroy();
 }
+
+#ifndef EMSCRIPTEN
+bool GameServer::startWebsocketListener(int port, const string& origins)
+{
+    auto listener = std::make_unique<sp::io::http::WebsocketListener>();
+    if (!listener->listen(port, "/ee", "ee-v1"))
+    {
+        LOG(Error, "[sp-gameserver] Failed to listen for WebSocket clients on port ", port);
+        return false;
+    }
+    listener->setOriginAllowlist(origins);
+    const int bound_port = listener->getPort();
+    websocket_listener = std::move(listener);
+    LOG(Info, "[sp-gameserver] WS_READY port=", bound_port);
+    return true;
+}
+#endif
 
 void GameServer::connectToProxy(sp::io::network::Address address, int port)
 {
@@ -124,6 +156,9 @@ void GameServer::connectToProxy(sp::io::network::Address address, int port)
 
 void GameServer::destroy()
 {
+#ifndef EMSCRIPTEN
+    websocket_listener.reset();
+#endif
     proxy_registry_url = "";
     sendProxyRegistryDeregister();
 
@@ -286,6 +321,14 @@ void GameServer::update(float /*gameDelta*/)
         newClientConnection(std::move(new_socket));
         new_socket = std::make_unique<sp::io::network::TcpSocket>();
     }
+#ifndef EMSCRIPTEN
+    if (websocket_listener)
+    {
+        auto websocket_socket = websocket_listener->accept();
+        if (websocket_socket)
+            newClientConnection(std::move(websocket_socket));
+    }
+#endif
 #ifdef STEAMSDK
     auto steam_socket = listen_steam.accept();
     if (steam_socket)

@@ -1,5 +1,6 @@
 #include "script/environment.h"
 #include "script/component.h"
+#include <cstdio>
 #include <string.h>
 
 
@@ -229,6 +230,18 @@ static int luaEntityComponentsPairs(lua_State* L) {
     return 3; // next, tbl, nil
 }
 
+static int luaEntityToString(lua_State* L) {
+    auto e = Convert<ecs::Entity>::fromLua(L, 1);
+    if (!e) {
+        lua_pushliteral(L, "entity: 0xffffffffffffffff");
+        return 1;
+    }
+    char buffer[48];
+    std::snprintf(buffer, sizeof(buffer), "entity: 0x%08x%08x", e.getIndex(), e.getVersion());
+    lua_pushstring(L, buffer);
+    return 1;
+}
+
 static int luaEntityEqual(lua_State* L) {
     auto e1 = Convert<ecs::Entity>::fromLua(L, -2);
     if (!e1) return 0;
@@ -277,6 +290,8 @@ lua_State* Environment::getLuaState()
         lua_setfield(L, -2, "__pairs");
         lua_pushcfunction(L, luaEntityEqual);
         lua_setfield(L, -2, "__eq");
+        lua_pushcfunction(L, luaEntityToString);
+        lua_setfield(L, -2, "__tostring");
         lua_pushstring(L, "sandboxed");
         lua_setfield(L, -2, "__metatable");
         lua_setmetatable(L, -2); // Set the metatable on lightuserdata, which applies for all lightuserdata

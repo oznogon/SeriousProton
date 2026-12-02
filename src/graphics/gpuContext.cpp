@@ -53,6 +53,10 @@ SDL_GPUDevice* init(bool debug_mode)
         SDL_GPU_SHADERFORMAT_DXBC |
         SDL_GPU_SHADERFORMAT_DXIL |
         SDL_GPU_SHADERFORMAT_MSL;
+#ifdef SDL_GPU_SHADERFORMAT_WGSL
+    // Present in the experimental SDL3 WebGPU backend (main / commit pin).
+    formats |= SDL_GPU_SHADERFORMAT_WGSL;
+#endif
 
     SDL_PropertiesID props = SDL_CreateProperties();
     if (!props)
@@ -69,6 +73,10 @@ SDL_GPUDevice* init(bool debug_mode)
         (formats & SDL_GPU_SHADERFORMAT_DXIL) != 0);
     SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN,
         (formats & SDL_GPU_SHADERFORMAT_MSL) != 0);
+#ifdef SDL_PROP_GPU_DEVICE_CREATE_SHADERS_WGSL_BOOLEAN
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_WGSL_BOOLEAN,
+        (formats & SDL_GPU_SHADERFORMAT_WGSL) != 0);
+#endif
 
     // EmptyEpsilon never writes gl_ClipDistance, uses indirect draws, or relies
     // on depth clamping. Dropping those optional Vulkan features widens device
