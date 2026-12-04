@@ -76,12 +76,6 @@ void BasicTexture::uploadGpuMirror(const glm::ivec2& size, const void* pixels, b
 
     SDL_GPUDevice* device = sp::gpu::getDevice();
     uint32_t levels = allocate_mipmaps ? fullMipLevelCount(size) : 1;
-#ifdef SP_WITH_WEBGPU
-    // Generated mipmaps are disabled on WebGPU (see generateTextureMipmaps),
-    // so do not reserve a chain that would only hold undefined upper levels.
-    levels = 1;
-    allocate_mipmaps = false;
-#endif
     gpu_texture = sp::gpu::createTexture2D(device, size.x, size.y,
         static_cast<int>(levels), allocate_mipmaps);
     if (!gpu_texture && allocate_mipmaps)

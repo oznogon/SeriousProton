@@ -52,22 +52,10 @@ void releaseTexture(SDL_GPUDevice* device, SDL_GPUTexture* texture)
 
 bool generateTextureMipmaps(SDL_GPUDevice* device, SDL_GPUTexture* texture)
 {
-#ifdef SP_WITH_WEBGPU
-    // Workaround for an SDL3 WebGPU backend bug: WEBGPU_GenerateMipmaps()
-    // frees its temporary render texture synchronously while the command
-    // buffer that just recorded the blit/copy still tracks it in
-    // usedTextures. The deferred release then decrements the freed texture's
-    // reference count and corrupts the heap, which appears as a wasm bounds
-    // trap in WEBGPU_AcquireSwapchainTexture after the first frame that
-    // generated mipmaps. See docs/SDL-WEBGPU-MIPMAP-UAF.md.
-    //
-    // Fall back to base-level sampling on WebGPU. KTX2 textures that ship a
-    // complete mip chain still upload and use those levels through the normal
-    // upload path.
-    (void)device;
-    (void)texture;
-    return false;
-#else
+    // WebGPU builds require the SDL3 patch that defers the temporary render
+    // texture's release until its submission completes; otherwise the
+    // backend's own deferred-release pass frees a tracked texture. See
+    // docs/SDL-WEBGPU-MIPMAP-UAF.md.
     if (!device || !texture)
         return false;
     SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device);
@@ -78,7 +66,6 @@ bool generateTextureMipmaps(SDL_GPUDevice* device, SDL_GPUTexture* texture)
     }
     SDL_GenerateMipmapsForGPUTexture(commands, texture);
     return SDL_SubmitGPUCommandBuffer(commands);
-#endif
 }
 
 bool uploadTextureRegions(SDL_GPUDevice* device, SDL_GPUTexture* texture,
