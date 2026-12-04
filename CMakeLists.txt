@@ -21,9 +21,15 @@ option(WITH_SSL "Enable SSL/TLS support via OpenSSL" OFF)
 # building the shader toolchain and GPU sources.
 option(WITH_SDL_GPU "Enable SDL3 GPU rendering" ON)
 # Experimental WebGPU backend for browser builds. This needs an SDL3 commit
-# newer than any release tag as of 2026-12-01, so it is opt-in and only changes
-# the SDL3 pin for Emscripten builds.
-option(WITH_WEBGPU "Enable the experimental SDL3 WebGPU backend (web builds)" OFF)
+# newer than any release tag as of 2026-12-01, so it only changes the SDL3 pin
+# for Emscripten builds. Browser clients need it; headless/renderer-free wasm
+# targets can opt out.
+if(EMSCRIPTEN)
+    set(_WITH_WEBGPU_DEFAULT ON)
+else()
+    set(_WITH_WEBGPU_DEFAULT OFF)
+endif()
+option(WITH_WEBGPU "Enable the experimental SDL3 WebGPU backend (web builds)" ${_WITH_WEBGPU_DEFAULT})
 # Anisotropic texture filtering requires Vulkan's samplerAnisotropy feature.
 # Disable on targets where that optional feature is unavailable (e.g. Android).
 option(WITH_ANISOTROPY "Enable anisotropic texture filtering" ON)
@@ -63,6 +69,13 @@ FetchContent_Declare(
 FetchContent_GetProperties(SDL3)
 if(NOT SDL3_POPULATED)
     FetchContent_MakeAvailable(SDL3)
+endif()
+
+if(EMSCRIPTEN AND WITH_WEBGPU AND NOT EXISTS "${SDL3_SOURCE_DIR}/src/gpu/webgpu")
+    message(FATAL_ERROR
+        "WITH_WEBGPU requires an SDL3 source tree with the experimental WebGPU backend, "
+        "but ${SDL3_SOURCE_DIR} has no src/gpu/webgpu. "
+        "Use the pinned commit in SeriousProton/CMakeLists.txt and configure a clean build directory.")
 endif()
 
 # SDL_shadercross: runtime SPIRV -> MSL/DXIL transpilation for the SDL3 GPU backend
