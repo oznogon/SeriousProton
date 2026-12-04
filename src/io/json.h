@@ -18,11 +18,12 @@ namespace sp
 
         namespace details
         {
-            class JsonParser : public nlohmann::detail::json_sax_dom_parser<nlohmann::json>
+            template<typename InputAdapterType>
+            class JsonParser : public nlohmann::detail::json_sax_dom_parser<nlohmann::json, InputAdapterType>
             {
             public:
                 JsonParser(nlohmann::json& j, std::string& error)
-                : nlohmann::detail::json_sax_dom_parser<nlohmann::json>(j, false), error{error}
+                : nlohmann::detail::json_sax_dom_parser<nlohmann::json, InputAdapterType>(j, false), error{error}
                 {}
 
                 bool parse_error(std::size_t /*position*/,
@@ -44,7 +45,8 @@ template<typename InputType>
 std::optional<nlohmann::json> sp::json::parse(InputType&& i, std::string& error, const bool ignore_comments)
 {
     nlohmann::json result;
-    details::JsonParser parser(result, error);
+    using InputAdapterType = decltype(nlohmann::detail::input_adapter(std::forward<InputType>(i)));
+    details::JsonParser<InputAdapterType> parser(result, error);
     constexpr auto strict_mode = true;
     constexpr auto input_format = nlohmann::json::input_format_t::json;
     auto success = nlohmann::json::sax_parse(std::forward<InputType>(i), &parser, input_format, strict_mode, ignore_comments);
@@ -58,7 +60,8 @@ template<typename IteratorType>
 std::optional<nlohmann::json> sp::json::parse(IteratorType first, IteratorType last, std::string& error, const bool ignore_comments)
 {
     nlohmann::json result;
-    details::JsonParser parser(result, error);
+    using InputAdapterType = decltype(nlohmann::detail::input_adapter(first, last));
+    details::JsonParser<InputAdapterType> parser(result, error);
 
     constexpr auto strict_mode = true;
     constexpr auto input_format = nlohmann::json::input_format_t::json;
