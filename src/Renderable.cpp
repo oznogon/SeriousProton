@@ -43,9 +43,14 @@ void RenderLayer::onPointerLeave(sp::io::Pointer::ID id)
 bool RenderLayer::onPointerDown(sp::io::Pointer::Button button, glm::vec2 position, sp::io::Pointer::ID id)
 {
     if (active)
-        foreach(Renderable, r, renderableList)
-            if (r->onPointerDown(button, position, id))
+    {
+        // Newer renderables are drawn on top, so they must get input first.
+        // Otherwise a screen kept alive under an overlay (the browser GUI
+        // client keeps ship selection under options) steals its clicks.
+        for (unsigned int n = renderableList.size(); n-- > 0;)
+            if (renderableList[n] && renderableList[n]->onPointerDown(button, position, id))
                 return true;
+    }
     if (link)
         return link->onPointerDown(button, position, id);
     return false;

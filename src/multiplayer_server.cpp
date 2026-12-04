@@ -21,6 +21,11 @@
 #include <cstdio>
 #include <cstdlib>
 
+// Keep-alive packets are sent every 10 seconds. Allow a generous window so a
+// backgrounded browser tab (whose timers are throttled) is not dropped, while
+// still reaping dead sessions in under a minute and a half.
+static constexpr float client_inactivity_timeout = 90.0f;
+
 static string demangle(const char* mangled_name)
 {
     static std::unordered_map<const char*, string> cache;
@@ -139,6 +144,7 @@ void GameServer::connectToProxy(sp::io::network::Address address, int port)
     info.socket = std::move(socket);
     info.client_id = nextclient_id;
     info.receive_state = CRS_Auth;
+    info.proxy_link = true;
     nextclient_id++;
     {
         sp::io::DataBuffer packet;
@@ -340,6 +346,7 @@ void GameServer::update(float /*gameDelta*/)
         sp::io::DataBuffer packet;
         while(client_list[n].socket && client_list[n].socket->receive(packet))
         {
+            client_list[n].last_receive_time.restart();
             switch(client_list[n].receive_state)
             {
             case CRS_Auth:
@@ -537,6 +544,19 @@ void GameServer::update(float /*gameDelta*/)
                 }
             }
             client_list[n].socket->sendSendQueue();
+        }
+        // Reap direct connections that stopped sending anything (keep-alive
+        // replies are sent every 10s). This covers browser sessions and
+        // half-open WebSocket/proxy connections that never deliver a close
+        // frame. Leave authenticated proxy links alone: an idle proxy is not a
+        // dead client and usually reconnects its own downstream clients.
+        if (client_list[n].socket && client_list[n].receive_state != CRS_Auth
+            && !client_list[n].proxy_link
+            && client_list[n].last_receive_time.get() > client_inactivity_timeout)
+        {
+            LOG(Info, "[sp-gameserver] Client ", client_list[n].client_id, " timed out after ",
+                int(client_inactivity_timeout), "s without traffic.");
+            client_list[n].socket->close();
         }
         if (client_list[n].socket == NULL || client_list[n].socket->getState() == sp::io::network::StreamSocket::State::Closed)
         {

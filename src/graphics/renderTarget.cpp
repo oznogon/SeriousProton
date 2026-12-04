@@ -116,6 +116,10 @@ struct GpuTargetEntry
     SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_INVALID;
     SDL_GPUTextureFormat depth_format = SDL_GPU_TEXTUREFORMAT_INVALID;
     SDL_GPUSampleCount sample_count = SDL_GPU_SAMPLECOUNT_1;
+    // GUI clip regions and the viewport use the previous target's pixel space.
+    // Offscreen passes start unclipped and restore the caller's state on pop.
+    std::vector<std::array<int, 4>> saved_clip_region_stack;
+    glm::ivec4 saved_viewport{0};
 };
 static std::vector<GpuTargetEntry> gpu_target_stack;
 static glm::ivec4 gpu_viewport{0}; // x, y, w, h in target pixels; w/h <= 0 means full target.
@@ -714,7 +718,8 @@ void RenderTarget::drawLine(glm::vec2 start, glm::vec2 end, float width, glm::u8
         return;
     }
 
-    if (quad_lines_vertex_data.size() >= std::numeric_limits<uint16_t>::max() - 4U)
+    if (quad_lines_vertex_data.size() >= std::numeric_limits<uint16_t>::max() - 4U
+        || quad_lines_index_data.size() >= std::numeric_limits<uint16_t>::max() - 6U)
         finish();
 
     // Convert screen-space pixel width to virtual coordinate width.
@@ -747,7 +752,8 @@ void RenderTarget::drawLine(const std::vector<glm::vec2>& points, float width, g
     // Draw each segment and add bevel joins between them.
     for (size_t i = 0; i < points.size() - 1; ++i)
     {
-        if (quad_lines_vertex_data.size() >= std::numeric_limits<uint16_t>::max() - 7U)
+        if (quad_lines_vertex_data.size() >= std::numeric_limits<uint16_t>::max() - 7U
+            || quad_lines_index_data.size() >= std::numeric_limits<uint16_t>::max() - 12U)
             finish();
 
         glm::vec2 start = points[i];
@@ -800,7 +806,8 @@ void RenderTarget::drawLineBlendAdd(const std::vector<glm::vec2>& points, float 
 void RenderTarget::drawPoint(glm::vec2 position, glm::u8vec4 color)
 {
     bindTextureBatch(atlas_texture);
-    if (points_index_data.size() >= std::numeric_limits<uint16_t>::max() - 2U)
+    if (points_vertex_data.size() >= std::numeric_limits<uint16_t>::max() - 1U
+        || points_index_data.size() >= std::numeric_limits<uint16_t>::max() - 1U)
         finish();
     points_vertex_data.push_back({position, color, getAtlasWhitePixel()});
     points_index_data.insert(points_index_data.end(), {uint16_t(points_vertex_data.size() - 1)});
@@ -922,7 +929,8 @@ void RenderTarget::drawTiled(const sp::Rect& rect, std::string_view texture, glm
 void RenderTarget::drawTriangleStrip(const std::initializer_list<glm::vec2>& points, glm::u8vec4 color)
 {
     bindTextureBatch(atlas_texture);
-    if (vertex_data.size() >= std::numeric_limits<uint16_t>::max() - points.size())
+    if (vertex_data.size() >= std::numeric_limits<uint16_t>::max() - points.size()
+        || index_data.size() >= std::numeric_limits<uint16_t>::max() - points.size() * 3)
         finish();
 
     auto n = vertex_data.size();
@@ -939,7 +947,8 @@ void RenderTarget::drawTriangleStrip(const std::initializer_list<glm::vec2>& poi
 void RenderTarget::drawTriangleStrip(const std::vector<glm::vec2>& points, glm::u8vec4 color)
 {
     bindTextureBatch(atlas_texture);
-    if (vertex_data.size() >= std::numeric_limits<uint16_t>::max() - points.size())
+    if (vertex_data.size() >= std::numeric_limits<uint16_t>::max() - points.size()
+        || index_data.size() >= std::numeric_limits<uint16_t>::max() - points.size() * 3)
         finish();
 
     auto n = vertex_data.size();
@@ -2263,16 +2272,32 @@ void RenderTarget::pushGpuTarget(SDL_GPUTexture* color, SDL_GPUTexture* depth,
     glm::ivec2 size, unsigned int format, unsigned int depth_format, unsigned int sample_count,
     SDL_GPUTexture* resolve_texture)
 {
-    gpu_target_stack.push_back({color, depth, resolve_texture, size,
-        static_cast<SDL_GPUTextureFormat>(format),
-        static_cast<SDL_GPUTextureFormat>(depth_format),
-        static_cast<SDL_GPUSampleCount>(sample_count)});
+    GpuTargetEntry entry;
+    entry.color = color;
+    entry.depth = depth;
+    entry.resolve = resolve_texture;
+    entry.size = size;
+    entry.format = static_cast<SDL_GPUTextureFormat>(format);
+    entry.depth_format = static_cast<SDL_GPUTextureFormat>(depth_format);
+    entry.sample_count = static_cast<SDL_GPUSampleCount>(sample_count);
+    // Clip rects and the viewport belong to the target that was active before
+    // this one. Keeping them would clip an offscreen render (such as a model
+    // preview inside a scroll container) to main-target coordinates.
+    entry.saved_clip_region_stack = std::move(clip_region_stack);
+    clip_region_stack.clear();
+    entry.saved_viewport = gpu_viewport;
+    gpu_viewport = glm::ivec4{0};
+    gpu_target_stack.push_back(std::move(entry));
 }
 
 void RenderTarget::popGpuTarget()
 {
     if (!gpu_target_stack.empty())
+    {
+        clip_region_stack = std::move(gpu_target_stack.back().saved_clip_region_stack);
+        gpu_viewport = gpu_target_stack.back().saved_viewport;
         gpu_target_stack.pop_back();
+    }
 }
 
 bool RenderTarget::beginGpuFrame(SDL_GPUCommandBuffer* commands, SDL_GPURenderPass* pass)

@@ -439,6 +439,13 @@ void Window::create()
 {
     if (window) return;
 
+#ifdef __EMSCRIPTEN__
+    // SDL's browser keyboard backend defaults to a non-existent #window
+    // element. Attach keyboard events to the actual SDL canvas so hotkeys and
+    // text entry work in the web client.
+    SDL_SetHint(SDL_HINT_EMSCRIPTEN_KEYBOARD_ELEMENT, "#document");
+#endif
+
     int display_nr = 0;
     for (auto w : all_windows)
     {
@@ -470,6 +477,12 @@ void Window::create()
         LOG(Error, "[sp-window] Failed to create SDL window. SDL_Error: ", SDL_GetError());
         exit(1);
     }
+
+#ifdef __EMSCRIPTEN__
+    // The global keybindings are constructed before SDL video is initialized;
+    // on wasm their SDL key/gamepad lookups are deferred until now.
+    sp::io::Keybinding::initDefaults();
+#endif
 
     if (mode != Mode::Window)
     {

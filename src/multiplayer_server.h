@@ -89,6 +89,13 @@ private:
         EClientReceiveState receive_state;
         int32_t command_object_id = 0;
         sp::SystemStopwatch round_trip_start_time;
+        // Wall-clock timestamp of the last packet received from this client.
+        // Used to drop dead browser/WebSocket sessions that never deliver a
+        // FIN (killed tab, sleeping laptop, stale proxy connection).
+        sp::SystemStopwatch last_receive_time;
+        // True for the outbound link this server opens to a relay/proxy.
+        // Idle relays must not be reaped as dead clients.
+        bool proxy_link = false;
         int32_t ping = 0;
         std::vector<int32_t> proxy_ids;
         std::vector<std::pair<std::vector<uint8_t>, float>> delayed_packets;

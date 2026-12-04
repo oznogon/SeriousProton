@@ -225,6 +225,9 @@ public:
     static std::vector<Keybinding*> listAllByCategory(const string& category);
 
     static void setVirtualKey(int index, float value);
+    // On wasm, resolve the default key/gamepad bindings once SDL video is
+    // initialized. Safe to call more than once; a no-op on native builds.
+    static void initDefaults();
 
     std::vector<string> getDefaultBindings() { return default_bindings; }
 private:
