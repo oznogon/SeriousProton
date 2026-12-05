@@ -33,8 +33,11 @@ then SDL_shadercross reflects and creates native backend shaders at runtime.
 | **FreeType 2** | System or bundled | Font rendering; set `WITH_FREETYPE2=system|bundled|auto` |
 | **Basis Universal** | Vendored (`libs/basis_universal`) | Supercompressed GPU texture codec (KTX2) |
 | **nlohmann/json** | Vendored header-only (`libs/nlohmann`) | JSON parsing |
-| **stb** | Vendored header-only (`libs/stb`) | `stb_image` / `stb_image_write` for screenshot PNG output |
+| **Wuffs** | Vendored single-file C library (`libs/wuffs`) | Image decoding (PNG, JPEG, GIF, BMP, TGA, NetPBM, QOI, WBMP, WebP) |
+| **stb** | Vendored header-only (`libs/stb`) | `stb_image_write` for screenshot PNG output and `stb_vorbis` for Ogg audio |
 | **dtoa** | Vendored (`libs/dtoa`) | Double-to-ASCII conversion |
+
+**Image formats dropped vs. upstream:** Upstream uses `stb_image`, which supports decoding of **PSD**, **HDR/Radiance RGBE**, and **PIC** image file formats. This fork moves to Wuffs, which drops support for those formats. Any packs or mods using those image formats might fail on this fork.
 
 ### Optional
 

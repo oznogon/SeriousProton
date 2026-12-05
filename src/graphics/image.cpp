@@ -1,19 +1,7 @@
 #include "graphics/image.h"
+#include "graphics/stbImageCompat.h"
+#include "logging.h"
 #include <SDL3/SDL.h>
-
-#define STBI_ASSERT(x) SDL_assert(x)
-#define STB_IMAGE_IMPLEMENTATION
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wold-style-cast"
-#pragma GCC diagnostic ignored "-Wshadow-compatible-local"
-#pragma GCC diagnostic ignored "-Wdouble-promotion"
-#endif//__GNUC__
-#include "stb/stb_image.h"
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic pop
-#endif//__GNUC__
-
 
 namespace sp {
 
@@ -102,6 +90,7 @@ bool Image::loadFromStream(P<ResourceStream> stream)
     }
     else
     {
+        LOG(Warning, "[sp-image] Failed to decode image: ", stbi_failure_reason());
         return false;
     }
 
