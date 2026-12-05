@@ -276,6 +276,7 @@ set(source_files #All SeriousProton's objects to compile
     src/graphics/font.cpp
     src/graphics/freetypefont.cpp
     src/graphics/image.cpp
+    src/graphics/wuffsStbImage.cpp
     src/graphics/ktx2texture.cpp
     src/graphics/renderTarget.cpp
     src/graphics/texture.cpp
@@ -341,6 +342,7 @@ set(source_files #All SeriousProton's objects to compile
     src/graphics/font.h
     src/graphics/freetypefont.h
     src/graphics/image.h
+    src/graphics/stbImageCompat.h
     src/graphics/ktx2texture.h
     src/graphics/renderTarget.h
     src/graphics/texture.h
@@ -546,6 +548,10 @@ if (SHARED_SP)
 else()
     add_library(seriousproton_objects OBJECT ${source_files})
 endif()
+## Wuffs lib as STB drop-in replacement
+set_source_files_properties(src/graphics/wuffsStbImage.cpp
+    PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/libs/wuffs"
+)
 if(WITH_SDL_GPU)
     add_dependencies(seriousproton_objects sp_gpu_headers_target)
 endif()
