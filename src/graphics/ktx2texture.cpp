@@ -1,5 +1,7 @@
 #include "graphics/ktx2texture.h"
 
+#include <mutex>
+
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-value"
@@ -16,11 +18,8 @@ namespace sp {
     public:
         static std::unique_ptr<Details> load(std::vector<uint8_t>&& data)
         {
-            if (!codebook)
-            {
-                basist::basisu_transcoder_init();
-                codebook = std::make_unique<basist::etc1_global_selector_codebook>(basist::g_global_selector_cb_size, basist::g_global_selector_cb);
-            }
+            static std::once_flag transcoder_init;
+            std::call_once(transcoder_init, [] { basist::basisu_transcoder_init(); });
 
             std::unique_ptr<Details> result{ new Details{} };
 
@@ -72,18 +71,9 @@ namespace sp {
             return transcoder.get_levels();
         }
     private:
-        static std::unique_ptr<basist::etc1_global_selector_codebook> codebook;
-
-        Details()
-            :transcoder{codebook.get()}
-        {
-        }
-
         basist::ktx2_transcoder transcoder;
         std::vector<uint8_t> transcoding_data;
     };
-
-    std::unique_ptr<basist::etc1_global_selector_codebook> KTX2Texture::Details::codebook;
 
     bool KTX2Texture::loadFromStream(P<ResourceStream> stream)
     {
