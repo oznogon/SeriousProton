@@ -76,18 +76,7 @@ GameServer::GameServer(string server_name, int version_number, int listen_port)
         return;
     }
 
-    // Readiness signal for automated tests. The port file lets a test process
-    // wait for the listener without polling a hard-coded port. Harmless in
-    // normal play.
-    LOG(Info, "[sp-gameserver] SERVER_READY port=", listen_port);
-    if (const char* port_file = getenv("EE_TEST_PORT_FILE"))
-    {
-        if (FILE* f = fopen(port_file, "w"))
-        {
-            fprintf(f, "%d\n", listen_port);
-            fclose(f);
-        }
-    }
+    LOG(Info, "[sp-gameserver] Game server ready at port ", listen_port);
 
     listen_socket.setBlocking(false);
     new_socket = std::make_unique<sp::io::network::TcpSocket>();
