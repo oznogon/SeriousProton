@@ -3,8 +3,10 @@
 
 #include <math.h>
 
-#include <glm/geometric.hpp> //for glm::lenght and glm::dot
-#include <glm/gtx/norm.hpp>  //for glm::lenght2
+#include <glm/vec2.hpp>          //for glm::vec2
+#include <glm/geometric.hpp>     //for glm::lenght and glm::dot
+#include <glm/gtx/norm.hpp>      //for glm::lenght2
+#include <glm/trigonometric.hpp> //for glm::radians and glm::degrees
 
 static inline glm::vec2 vec2FromAngle(float angle)
 {

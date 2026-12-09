@@ -187,7 +187,7 @@ else()
     #    * 'bundled'
     message(STATUS "GLM version used: BUNDLED")
 
-    set(GLM_VERSION "1.0.1")
+    set(GLM_VERSION "1.0.3")
     set(GLM_URL "https://github.com/g-truc/glm")
     include(FetchContent)
     FetchContent_Declare(
