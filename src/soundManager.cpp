@@ -1,5 +1,7 @@
 #include "soundManager.h"
 #include "vectorUtils.h"
+#include <glm/vec2.hpp>
+#include <glm/vec3.hpp>
 #include "resources.h"
 #include "random.h"
 #include <stdio.h>

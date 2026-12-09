@@ -1,6 +1,10 @@
 #ifndef MULTIPLAYER_H
 #define MULTIPLAYER_H
 
+#include <glm/vec2.hpp>
+#include <glm/vec3.hpp>
+#include <glm/vec4.hpp>
+
 #include <io/dataBuffer.h>
 #include <stdint.h>
 #include "Updatable.h"
