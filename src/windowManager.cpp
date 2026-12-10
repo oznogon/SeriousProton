@@ -126,108 +126,118 @@ void Window::render()
         }
         if (swapchain)
         {
-            SDL_GPUTextureFormat swapchain_format = SDL_GetGPUSwapchainTextureFormat(device, window);
-            glm::ivec2 pixel_size{static_cast<int>(swapchain_w), static_cast<int>(swapchain_h)};
-            if (!gpu_scene_texture || gpu_scene_size != pixel_size
-                || gpu_scene_format != static_cast<unsigned int>(swapchain_format))
+            // A live resize or minimized window can report 0 size and cause div/0.
+            // Skip it rather than creating 0-sized scene/depth textures.
+            if (swapchain_w <= 0 || swapchain_h <= 0)
+                LOG(Debug, "[sp-window] Window width or height reported as 0, skipping GPU texture creation");
+            else
             {
-                if (gpu_scene_texture)
-                    SDL_ReleaseGPUTexture(device, gpu_scene_texture);
-                if (gpu_msaa_scene_texture)
-                    SDL_ReleaseGPUTexture(device, gpu_msaa_scene_texture);
-                if (gpu_depth_texture)
-                    SDL_ReleaseGPUTexture(device, gpu_depth_texture);
-                SDL_GPUTextureCreateInfo scene_info{};
-                scene_info.type = SDL_GPU_TEXTURETYPE_2D;
-                scene_info.format = swapchain_format;
-                scene_info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
-                scene_info.width = swapchain_w;
-                scene_info.height = swapchain_h;
-                scene_info.layer_count_or_depth = 1;
-                scene_info.num_levels = 1;
-                scene_info.sample_count = SDL_GPU_SAMPLECOUNT_1;
-                gpu_scene_texture = SDL_CreateGPUTexture(device, &scene_info);
-                gpu_scene_format = static_cast<unsigned int>(swapchain_format);
-                gpu_depth_format = sp::gpu::pickDepthFormat(device);
-                SDL_GPUSampleCount samples = SDL_GPU_SAMPLECOUNT_1;
-                if (fsaa >= 8) samples = SDL_GPU_SAMPLECOUNT_8;
-                else if (fsaa >= 4) samples = SDL_GPU_SAMPLECOUNT_4;
-                else if (fsaa >= 2) samples = SDL_GPU_SAMPLECOUNT_2;
-                if (samples != SDL_GPU_SAMPLECOUNT_1
-                    && SDL_GPUTextureSupportsSampleCount(device, swapchain_format, samples)
-                    && SDL_GPUTextureSupportsSampleCount(device,
-                        static_cast<SDL_GPUTextureFormat>(gpu_depth_format), samples))
+                SDL_GPUTextureFormat swapchain_format = SDL_GetGPUSwapchainTextureFormat(device, window);
+                glm::ivec2 pixel_size{static_cast<int>(swapchain_w), static_cast<int>(swapchain_h)};
+                if (!gpu_scene_texture || gpu_scene_size != pixel_size
+                    || gpu_scene_format != static_cast<unsigned int>(swapchain_format))
                 {
-                    SDL_GPUTextureCreateInfo msaa_info = scene_info;
-                    msaa_info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
-                    msaa_info.sample_count = samples;
-                    gpu_msaa_scene_texture = SDL_CreateGPUTexture(device, &msaa_info);
-                    gpu_sample_count = static_cast<unsigned int>(samples);
+                    if (gpu_scene_texture)
+                        SDL_ReleaseGPUTexture(device, gpu_scene_texture);
+                    if (gpu_msaa_scene_texture)
+                        SDL_ReleaseGPUTexture(device, gpu_msaa_scene_texture);
+                    if (gpu_depth_texture)
+                        SDL_ReleaseGPUTexture(device, gpu_depth_texture);
+                    gpu_scene_texture = nullptr;
+                    gpu_msaa_scene_texture = nullptr;
+                    gpu_depth_texture = nullptr;
+                    SDL_GPUTextureCreateInfo scene_info{};
+                    scene_info.type = SDL_GPU_TEXTURETYPE_2D;
+                    scene_info.format = swapchain_format;
+                    scene_info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+                    scene_info.width = swapchain_w;
+                    scene_info.height = swapchain_h;
+                    scene_info.layer_count_or_depth = 1;
+                    scene_info.num_levels = 1;
+                    scene_info.sample_count = SDL_GPU_SAMPLECOUNT_1;
+                    gpu_scene_texture = SDL_CreateGPUTexture(device, &scene_info);
+                    gpu_scene_format = static_cast<unsigned int>(swapchain_format);
+                    gpu_depth_format = sp::gpu::pickDepthFormat(device);
+                    SDL_GPUSampleCount samples = SDL_GPU_SAMPLECOUNT_1;
+                    if (fsaa >= 8) samples = SDL_GPU_SAMPLECOUNT_8;
+                    else if (fsaa >= 4) samples = SDL_GPU_SAMPLECOUNT_4;
+                    else if (fsaa >= 2) samples = SDL_GPU_SAMPLECOUNT_2;
+                    if (samples != SDL_GPU_SAMPLECOUNT_1
+                        && SDL_GPUTextureSupportsSampleCount(device, swapchain_format, samples)
+                        && SDL_GPUTextureSupportsSampleCount(device,
+                            static_cast<SDL_GPUTextureFormat>(gpu_depth_format), samples))
+                    {
+                        SDL_GPUTextureCreateInfo msaa_info = scene_info;
+                        msaa_info.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+                        msaa_info.sample_count = samples;
+                        gpu_msaa_scene_texture = SDL_CreateGPUTexture(device, &msaa_info);
+                        gpu_sample_count = static_cast<unsigned int>(samples);
+                    }
+                    else
+                    {
+                        gpu_sample_count = static_cast<unsigned int>(SDL_GPU_SAMPLECOUNT_1);
+                        if (fsaa > 0)
+                            LOG(Warning, "[sp-window] FSAA ", fsaa, "x is not supported by this GPU target format.");
+                    }
+                    SDL_GPUTextureCreateInfo depth_info{};
+                    depth_info.type = SDL_GPU_TEXTURETYPE_2D;
+                    depth_info.format = static_cast<SDL_GPUTextureFormat>(gpu_depth_format);
+                    depth_info.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+                    depth_info.width = swapchain_w;
+                    depth_info.height = swapchain_h;
+                    depth_info.layer_count_or_depth = 1;
+                    depth_info.num_levels = 1;
+                    depth_info.sample_count = static_cast<SDL_GPUSampleCount>(gpu_sample_count);
+                    gpu_depth_texture = SDL_CreateGPUTexture(device, &depth_info);
+                    gpu_scene_size = pixel_size;
+                    if (!gpu_scene_texture || !gpu_depth_texture)
+                        LOG(Error, "[sp-window] Scene/depth texture creation failed: ", SDL_GetError());
                 }
-                else
+                if (gpu_scene_texture && gpu_depth_texture
+                    && (gpu_sample_count == SDL_GPU_SAMPLECOUNT_1 || gpu_msaa_scene_texture))
                 {
-                    gpu_sample_count = static_cast<unsigned int>(SDL_GPU_SAMPLECOUNT_1);
-                    if (fsaa > 0)
-                        LOG(Warning, "[sp-window] FSAA ", fsaa, "x is not supported by this GPU target format.");
-                }
-                SDL_GPUTextureCreateInfo depth_info{};
-                depth_info.type = SDL_GPU_TEXTURETYPE_2D;
-                depth_info.format = static_cast<SDL_GPUTextureFormat>(gpu_depth_format);
-                depth_info.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
-                depth_info.width = swapchain_w;
-                depth_info.height = swapchain_h;
-                depth_info.layer_count_or_depth = 1;
-                depth_info.num_levels = 1;
-                depth_info.sample_count = static_cast<SDL_GPUSampleCount>(gpu_sample_count);
-                gpu_depth_texture = SDL_CreateGPUTexture(device, &depth_info);
-                gpu_scene_size = pixel_size;
-                if (!gpu_scene_texture || !gpu_depth_texture)
-                    LOG(Error, "[sp-window] Scene/depth texture creation failed: ", SDL_GetError());
-            }
-            if (gpu_scene_texture && gpu_depth_texture
-                && (gpu_sample_count == SDL_GPU_SAMPLECOUNT_1 || gpu_msaa_scene_texture))
-            {
-                SDL_GPUColorTargetInfo target{};
-                target.texture = gpu_msaa_scene_texture ? gpu_msaa_scene_texture : gpu_scene_texture;
-                target.clear_color = {0.1f, 0.1f, 0.1f, 0.0f};
-                target.load_op = SDL_GPU_LOADOP_CLEAR;
-                target.store_op = gpu_msaa_scene_texture
-                    ? SDL_GPU_STOREOP_RESOLVE_AND_STORE : SDL_GPU_STOREOP_STORE;
-                if (gpu_msaa_scene_texture)
-                    target.resolve_texture = gpu_scene_texture;
-                SDL_GPUDepthStencilTargetInfo depth{};
-                depth.texture = gpu_depth_texture;
-                depth.clear_depth = 1.0f;
-                depth.load_op = SDL_GPU_LOADOP_CLEAR;
-                depth.store_op = SDL_GPU_STOREOP_DONT_CARE;
-                depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
-                depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
-                SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &target, 1, &depth);
+                    SDL_GPUColorTargetInfo target{};
+                    target.texture = gpu_msaa_scene_texture ? gpu_msaa_scene_texture : gpu_scene_texture;
+                    target.clear_color = {0.1f, 0.1f, 0.1f, 0.0f};
+                    target.load_op = SDL_GPU_LOADOP_CLEAR;
+                    target.store_op = gpu_msaa_scene_texture
+                        ? SDL_GPU_STOREOP_RESOLVE_AND_STORE : SDL_GPU_STOREOP_STORE;
+                    if (gpu_msaa_scene_texture)
+                        target.resolve_texture = gpu_scene_texture;
+                    SDL_GPUDepthStencilTargetInfo depth{};
+                    depth.texture = gpu_depth_texture;
+                    depth.clear_depth = 1.0f;
+                    depth.load_op = SDL_GPU_LOADOP_CLEAR;
+                    depth.store_op = SDL_GPU_STOREOP_DONT_CARE;
+                    depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
+                    depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+                    SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, &target, 1, &depth);
 
-                sp::RenderTarget::pushGpuTarget(target.texture, gpu_depth_texture,
-                    gpu_scene_size, gpu_scene_format, gpu_depth_format, gpu_sample_count,
-                    gpu_msaa_scene_texture ? gpu_scene_texture : nullptr);
-                // Call the first item of the rendering chain.
-                sp::RenderTarget target2d{current_virtual_size, gpu_scene_size};
-                if (target2d.beginGpuFrame(commands, pass))
-                {
-                    render_chain->render(target2d);
-                    target2d.endGpuFrame();
-                }
-                else
-                {
-                    SDL_EndGPURenderPass(pass);
-                }
-                sp::RenderTarget::popGpuTarget();
+                    sp::RenderTarget::pushGpuTarget(target.texture, gpu_depth_texture,
+                        gpu_scene_size, gpu_scene_format, gpu_depth_format, gpu_sample_count,
+                        gpu_msaa_scene_texture ? gpu_scene_texture : nullptr);
+                    // Call the first item of the rendering chain.
+                    sp::RenderTarget target2d{current_virtual_size, gpu_scene_size};
+                    if (target2d.beginGpuFrame(commands, pass))
+                    {
+                        render_chain->render(target2d);
+                        target2d.endGpuFrame();
+                    }
+                    else
+                    {
+                        SDL_EndGPURenderPass(pass);
+                    }
+                    sp::RenderTarget::popGpuTarget();
 
-                SDL_GPUCopyPass* copy_pass = SDL_BeginGPUCopyPass(commands);
-                SDL_GPUTextureLocation source{};
-                source.texture = gpu_scene_texture;
-                SDL_GPUTextureLocation destination{};
-                destination.texture = swapchain;
-                SDL_CopyGPUTextureToTexture(copy_pass, &source, &destination,
-                    swapchain_w, swapchain_h, 1, false);
-                SDL_EndGPUCopyPass(copy_pass);
+                    SDL_GPUCopyPass* copy_pass = SDL_BeginGPUCopyPass(commands);
+                    SDL_GPUTextureLocation source{};
+                    source.texture = gpu_scene_texture;
+                    SDL_GPUTextureLocation destination{};
+                    destination.texture = swapchain;
+                    SDL_CopyGPUTextureToTexture(copy_pass, &source, &destination,
+                        swapchain_w, swapchain_h, 1, false);
+                    SDL_EndGPUCopyPass(copy_pass);
+                }
             }
         }
         SDL_SubmitGPUCommandBuffer(commands);
@@ -421,6 +431,8 @@ glm::vec2 Window::mapPixelToCoords(const glm::ivec2 point) const
 {
     int w, h;
     SDL_GetWindowSize(window, &w, &h);
+    if (w <= 0 || h <= 0 || current_virtual_size.x <= 0.0f || current_virtual_size.y <= 0.0f)
+        return glm::vec2(0.0f);
     float x = static_cast<float>(point.x) / static_cast<float>(w) * static_cast<float>(current_virtual_size.x);
     float y = static_cast<float>(point.y) / static_cast<float>(h) * static_cast<float>(current_virtual_size.y);
     return glm::vec2(x, y);
@@ -430,6 +442,8 @@ glm::ivec2 Window::mapCoordsToPixel(const glm::vec2 point) const
 {
     int w, h;
     SDL_GetWindowSize(window, &w, &h);
+    if (w <= 0 || h <= 0 || current_virtual_size.x <= 0.0f || current_virtual_size.y <= 0.0f)
+        return glm::ivec2(0);
     float x = static_cast<float>(point.x) * static_cast<float>(w) / static_cast<float>(current_virtual_size.x);
     float y = static_cast<float>(point.y) * static_cast<float>(h) / static_cast<float>(current_virtual_size.y);
     return glm::ivec2(x, y);
@@ -722,6 +736,14 @@ void Window::setupView()
 {
     int w, h;
     SDL_GetWindowSize(window, &w, &h);
+
+    // A live resize or minimized window can report 0 size and cause div/0.
+    if (w <= 0 || h <= 0)
+    {
+        LOG(Debug, "[sp-window] Window width or height reported as 0, skipping setup");
+        return;
+    }
+
     glm::vec2 window_size{w, h};
 
     current_virtual_size = minimal_virtual_size;
