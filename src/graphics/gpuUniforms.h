@@ -48,6 +48,20 @@ struct BillboardVertexUniforms
 };
 static_assert(sizeof(BillboardVertexUniforms) == 224, "BillboardVertexUniforms packing");
 
+// billboardBatch vertex: view/projection + fog/proximity (mirrors
+// billboardBatch.shader; per-cloud values travel as vertex attributes).
+struct BillboardBatchVertexUniforms
+{
+    glm::mat4 view{1.0f};
+    glm::mat4 projection{1.0f};
+    float fogDistance = 0.0f;
+    float fogStrength = 1.0f;
+    float _pad1 = 0.0f;
+    float _pad2 = 0.0f;
+    glm::vec4 proximityFade{0.0f}; // xy used
+};
+static_assert(sizeof(BillboardBatchVertexUniforms) == 160, "BillboardBatchVertexUniforms packing");
+
 // shield vertex: base + shellOffset.
 struct ShieldVertexUniforms
 {
