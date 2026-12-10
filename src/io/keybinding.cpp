@@ -12,10 +12,10 @@ namespace sp {
 namespace io {
 
 namespace {
-// On wasm the global Keybinding objects are constructed before SDL video is
-// initialized. SDL's key/gamepad name lookups touch browser state, so defer
-// them until Window::create() calls initDefaults().
-bool input_ready = false;
+    // On wasm the global Keybinding objects are constructed before SDL video is
+    // initialized. SDL's key/gamepad name lookups touch browser state, so defer
+    // them until Window::create() calls initDefaults().
+    [[maybe_unused]] bool input_ready = false;
 }
 
 Keybinding* Keybinding::keybindings = nullptr;
