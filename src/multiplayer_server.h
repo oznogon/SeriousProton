@@ -4,7 +4,7 @@
 #include "io/network/tcpSocket.h"
 #include "io/network/streamSocket.h"
 #include "io/network/tcpListener.h"
-#ifndef EMSCRIPTEN
+#ifndef __EMSCRIPTEN__
 #include "io/http/websocketServer.h"
 #endif
 #ifdef STEAMSDK
@@ -50,7 +50,7 @@ private:
 
     sp::io::network::TcpListener listen_socket;
     std::unique_ptr<sp::io::network::TcpSocket> new_socket;
-#ifndef EMSCRIPTEN
+#ifndef __EMSCRIPTEN__
     std::unique_ptr<sp::io::http::WebsocketListener> websocket_listener;
 #endif
 #ifdef STEAMSDK
@@ -127,7 +127,7 @@ public:
 
     void connectToProxy(sp::io::network::Address address, int port = DEFAULT_SERVER_PORT);
 
-#ifndef EMSCRIPTEN
+#ifndef __EMSCRIPTEN__
     // Start the native WebSocket endpoint used by browser clients. `origins`
     // is a comma-separated allowlist; empty only accepts localhost/native.
     bool startWebsocketListener(int port, const string& origins = "");

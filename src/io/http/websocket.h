@@ -6,10 +6,8 @@
 #include <unordered_map>
 #include <vector>
 
-//EMSCRIPTEN is the define used elsewhere in SeriousProton, but emscripten's
-//compiler only predefines __EMSCRIPTEN__. Accept both so the browser backend
-//is selected in a plain emcc build too.
-#if defined(EMSCRIPTEN) || defined(__EMSCRIPTEN__)
+//Select the browser websocket backend when building with Emscripten.
+#ifdef __EMSCRIPTEN__
 #define SP_WEBSOCKET_EMSCRIPTEN 1
 #endif
 

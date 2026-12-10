@@ -494,10 +494,6 @@ target_compile_definitions(seriousproton_deps
         SDL_FUNCTION_POINTER_IS_VOID_POINTER=1
         SP_WITH_SDL_GPU=1
         SP_WITH_ANISOTROPY=$<BOOL:${WITH_ANISOTROPY}>
-        # Emscripten predefines __EMSCRIPTEN__, but parts of the codebase use
-        # the shorter EMSCRIPTEN spelling for platform guards. Define both so
-        # the same source behaves consistently.
-        $<$<BOOL:${EMSCRIPTEN}>:EMSCRIPTEN=1>
         # Headless wasm has no browser/keyboard globals; avoid SDL key-name
         # lookups during static keybinding construction.
         $<$<BOOL:${EE_WASM_HEADLESS}>:EE_WASM_HEADLESS=1>

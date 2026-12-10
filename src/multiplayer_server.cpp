@@ -100,7 +100,7 @@ GameServer::~GameServer()
     destroy();
 }
 
-#ifndef EMSCRIPTEN
+#ifndef __EMSCRIPTEN__
 bool GameServer::startWebsocketListener(int port, const string& origins)
 {
     auto listener = std::make_unique<sp::io::http::WebsocketListener>();
@@ -151,7 +151,7 @@ void GameServer::connectToProxy(sp::io::network::Address address, int port)
 
 void GameServer::destroy()
 {
-#ifndef EMSCRIPTEN
+#ifndef __EMSCRIPTEN__
     websocket_listener.reset();
 #endif
     proxy_registry_url = "";
@@ -316,7 +316,7 @@ void GameServer::update(float /*gameDelta*/)
         newClientConnection(std::move(new_socket));
         new_socket = std::make_unique<sp::io::network::TcpSocket>();
     }
-#ifndef EMSCRIPTEN
+#ifndef __EMSCRIPTEN__
     if (websocket_listener)
     {
         auto websocket_socket = websocket_listener->accept();

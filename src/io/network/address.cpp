@@ -7,7 +7,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
-#elif !defined(EMSCRIPTEN)
+#elif !defined(__EMSCRIPTEN__)
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -30,7 +30,7 @@ Address::Address()
 Address::Address(const string& hostname)
 {
     SocketBase::initSocketLib();
-#ifndef EMSCRIPTEN
+#ifndef __EMSCRIPTEN__
     struct addrinfo* result;
     if (::getaddrinfo(hostname.c_str(), nullptr, nullptr, &result))
         return;
@@ -118,7 +118,7 @@ Address Address::getLocalAddress()
         }
         free(addresses);
     }
-#elif (!defined(__ANDROID_API__) || (__ANDROID_API__ >= 24)) && !defined(EMSCRIPTEN)
+#elif (!defined(__ANDROID_API__) || (__ANDROID_API__ >= 24)) && !defined(__EMSCRIPTEN__)
     char buffer[128];
 
     struct ifaddrs* addrs;
