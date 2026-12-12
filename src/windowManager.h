@@ -18,6 +18,10 @@ public:
     glm::vec2 getVirtualSize() const { return current_virtual_size; }
     void render();
     void swapBuffers();
+    // Seconds spent in SDL_AcquireGPUCommandBuffer/_AcquireGPUSwapchainTexture
+    // across all windows since the last call. Tracks GPU backpressure on the
+    // CPU when the GPU falls behind, for the DebugRenderer timing graph.
+    static float takeGpuAcquireTime();
     // Writes each window's framebuffer to a PNG, and adds a numeric suffix if
     // multimonitor is enabled.
     static void saveAllScreenshotsToFile();
@@ -39,8 +43,7 @@ public:
     friend class Engine;
 private:
     static PVector<Window> all_windows;
-    // Per-window scene + depth textures the chains render into; presented by
-    // copying the scene to the swapchain (also the screenshot source).
+    // Per-window scene + depth textures the chains render into.
     struct SDL_GPUTexture* gpu_scene_texture = nullptr;
     struct SDL_GPUTexture* gpu_msaa_scene_texture = nullptr;
     struct SDL_GPUTexture* gpu_depth_texture = nullptr;

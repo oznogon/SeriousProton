@@ -8,6 +8,7 @@
 #endif
 
 #include "graphics/gpuContext.h"
+#include <SDL3/SDL.h>
 #include <SDL3/SDL_gpu.h>
 #include "graphics/gpuTexture.h"
 #include "graphics/renderTarget.h"
@@ -18,12 +19,12 @@
 #include "Renderable.h"
 #include "postProcessManager.h"
 #include "io/keybinding.h"
+#include "timer.h"
 
 #include <glm/gtc/type_ptr.hpp>
 #include <cmath>
 #include <filesystem>
 #include <thread>
-#include <SDL3/SDL.h>
 #include <stdlib.h>
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -33,6 +34,20 @@ sp::io::Keybinding fullscreen_key{"FULLSCREEN"};
 sp::io::Keybinding screenshot_key{"SCREENSHOT"};
 
 PVector<Window> Window::all_windows;
+
+namespace {
+// Accumulated SDL acquire time (command buffer + swapchain) for the current
+// frame across all windows.
+double gpu_acquire_seconds = 0.0;
+} // namespace
+
+// Capture and reset gpu_acquire_seconds
+float Window::takeGpuAcquireTime()
+{
+    const float result = static_cast<float>(gpu_acquire_seconds);
+    gpu_acquire_seconds = 0.0;
+    return result;
+}
 
 Window::Window(glm::vec2 virtual_size, Mode mode, RenderChain* render_chain, int fsaa, bool vsync)
 : minimal_virtual_size(virtual_size), current_virtual_size(virtual_size), render_chain(render_chain), mode(mode), fsaa(fsaa), vsync(vsync)
@@ -110,9 +125,21 @@ void Window::render()
     // texture (+ depth for 3D) which is then copied to the swapchain.
     {
         SDL_GPUDevice* device = sp::gpu::getDevice();
+        // Acquiring a command buffer/swapchain texture is where the CPU waits
+        // on the GPU when frames are queued faster than they execute; time it
+        // separately so engine timing can attribute that backpressure.
+        sp::SystemStopwatch acquire_watch;
+        bool acquire_recorded = false;
+        auto finish_acquire = [&]() {
+            if (acquire_recorded)
+                return;
+            acquire_recorded = true;
+            gpu_acquire_seconds += acquire_watch.get();
+        };
         SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device);
         if (!commands)
         {
+            finish_acquire();
             LOG(Error, "[sp-window] SDL_AcquireGPUCommandBuffer failed: ", SDL_GetError());
             return;
         }
@@ -120,10 +147,12 @@ void Window::render()
         Uint32 swapchain_w = 0, swapchain_h = 0;
         if (!SDL_AcquireGPUSwapchainTexture(commands, window, &swapchain, &swapchain_w, &swapchain_h))
         {
+            finish_acquire();
             LOG(Error, "[sp-window] SDL_AcquireGPUSwapchainTexture failed: ", SDL_GetError());
             SDL_SubmitGPUCommandBuffer(commands);
             return;
         }
+        finish_acquire();
         if (swapchain)
         {
             // A live resize or minimized window can report 0 size and cause div/0.

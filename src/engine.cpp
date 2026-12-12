@@ -338,23 +338,34 @@ void Engine::runMainLoop()
             // collection is enabled. Otherwise, just update the window.
             if (collect_engine_timing)
             {
-                engine_timing["rendering"] = engine_timing_stopwatch.restart();
-                for (auto window : Window::all_windows) window->swapBuffers();
-                engine_timing_stopwatch.restart(); // skip vsync interval in timing
+                // Window::render() records and submits GPU work. Record the
+                // time spent acquiring command buffers/swapchain textures as
+                // gpu_acquire so acquire stalls are attributable in engine
+                // timing reports.
+                const float render_total = engine_timing_stopwatch.restart();
+                const float gpu_acquire = Window::takeGpuAcquireTime();
+                engine_timing["gpu_acquire"] = gpu_acquire;
+                engine_timing["rendering"] = std::max(0.0f, render_total - gpu_acquire);
 
+                for (auto window : Window::all_windows) window->swapBuffers();
+
+                engine_timing_stopwatch.restart(); // skip vsync interval in timing
                 engine_timing["server_update"] = 0.0f;
+
                 if (game_server.isAlive())
                     engine_timing["server_update"] = game_server->getUpdateTime();
             }
-            else for (auto window : Window::all_windows) window->swapBuffers();
+            else
+            {
+                Window::takeGpuAcquireTime(); // drain accumulator
+                for (auto window : Window::all_windows) window->swapBuffers();
+            }
 
             last_engine_timing = engine_timing;
 
             sp::io::Keybinding::allPostUpdate();
 
             // Cap the frame rate by sleeping out the remaining frame budget.
-            // With VSync enabled the present call usually already blocks long
-            // enough, so this only adds a delay when rendering is faster.
             if (frame_limit > 0)
             {
                 const float target_frame_time = 1.0f / static_cast<float>(frame_limit);
