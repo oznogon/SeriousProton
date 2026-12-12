@@ -270,6 +270,7 @@ void Engine::runMainLoop()
         sp::audio::Source::startAudioSystem();
         sp::SystemStopwatch frame_timer;
         sp::SystemStopwatch frame_limit_timer;
+        sp::SystemStopwatch render_stopwatch;
 #ifdef DEBUG
         // Dump object count every 5 seconds.
         sp::SystemTimer debug_output_timer;
@@ -332,6 +333,7 @@ void Engine::runMainLoop()
 #endif
 
             // Clear the window.
+            render_stopwatch.restart();
             for (auto window : Window::all_windows) window->render();
 
             // Collect rendering and server_update timings if engine timing

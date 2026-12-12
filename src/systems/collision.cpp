@@ -231,7 +231,7 @@ void CollisionSystem::update(float delta)
             for (int s = 0; s < shape_count && s < 8; s++)
             {
                 int overlap_cap = b2Shape_GetSensorCapacity(shapes[s]);
-                int overlap_count = b2Shape_GetSensorOverlaps(shapes[s], overlaps, overlap_cap < 16 ? overlap_cap : 16);
+                int overlap_count = b2Shape_GetSensorData(shapes[s], overlaps, overlap_cap < 16 ? overlap_cap : 16);
                 for (int o = 0; o < overlap_count && o < 16; o++)
                 {
                     if (!b2Shape_IsValid(overlaps[o])) continue;
@@ -331,7 +331,7 @@ std::vector<sp::ecs::Entity> CollisionSystem::queryArea(glm::vec2 lowerBound, gl
     if (aabb.lowerBound.y > aabb.upperBound.y)
         std::swap(aabb.upperBound.y, aabb.lowerBound.y);
     if (B2_IS_NON_NULL(worldId))
-        b2World_OverlapAABB(worldId, aabb, b2DefaultQueryFilter(), queryCallback, &list);
+        b2World_OverlapAABB(worldId, b2Pos_zero, aabb, b2DefaultQueryFilter(), queryCallback, &list);
 
     return list;
 }
