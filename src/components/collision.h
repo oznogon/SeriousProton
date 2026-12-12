@@ -60,7 +60,7 @@ public:
         {
             glm::dvec2 delta = v - position;
             double dist2 = delta.x * delta.x + delta.y * delta.y;
-            float angle_delta = angleDifference(angle, rotation);
+            float angle_delta = angleDifference(rotation, angle);
             if (dist2 > kSnapDistance * kSnapDistance || std::abs(angle_delta) > kSnapAngle)
                 snap = true;
         }
@@ -80,7 +80,7 @@ public:
             if (alpha < 0.15f) alpha = 0.15f;
             if (alpha > 0.8f) alpha = 0.8f;
             position += (v - position) * static_cast<double>(alpha);
-            rotation += angleDifference(angle, rotation) * alpha;
+            rotation += angleDifference(rotation, angle) * alpha;
         }
         replication_initialized = true;
         last_replication_time = now;
