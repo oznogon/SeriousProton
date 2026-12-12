@@ -270,6 +270,7 @@ void Engine::runMainLoop()
         sp::audio::Source::startAudioSystem();
         sp::SystemStopwatch frame_timer;
         sp::SystemStopwatch frame_limit_timer;
+        sp::SystemStopwatch render_stopwatch;
 #ifdef DEBUG
         // Dump object count every 5 seconds.
         sp::SystemTimer debug_output_timer;
@@ -332,6 +333,7 @@ void Engine::runMainLoop()
 #endif
 
             // Clear the window.
+            render_stopwatch.restart();
             for (auto window : Window::all_windows) window->render();
 
             // Collect rendering and server_update timings if engine timing
@@ -342,14 +344,14 @@ void Engine::runMainLoop()
                 // time spent acquiring command buffers/swapchain textures as
                 // gpu_acquire so acquire stalls are attributable in engine
                 // timing reports.
-                const float render_total = engine_timing_stopwatch.restart();
+                const float render_total = render_stopwatch.restart();
                 const float gpu_acquire = Window::takeGpuAcquireTime();
                 engine_timing["gpu_acquire"] = gpu_acquire;
                 engine_timing["rendering"] = std::max(0.0f, render_total - gpu_acquire);
 
                 for (auto window : Window::all_windows) window->swapBuffers();
 
-                engine_timing_stopwatch.restart(); // skip vsync interval in timing
+                render_stopwatch.restart(); // skip vsync interval in timing
                 engine_timing["server_update"] = 0.0f;
 
                 if (game_server.isAlive())
