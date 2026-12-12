@@ -459,7 +459,7 @@ void RenderTarget::drawRotatedSprite(std::string_view texture, glm::vec2 center,
     });
 
     size *= 0.5f;
-    glm::vec2 offset0 = rotateVec2({size / uv_rect.size.y * uv_rect.size.x, size}, rotation);
+    glm::vec2 offset0 = rotateVec2(glm::vec2{size / uv_rect.size.y * uv_rect.size.x, size}, rotation);
     glm::vec2 offset1{offset0.y, -offset0.x};
 
     vertex_data.push_back({

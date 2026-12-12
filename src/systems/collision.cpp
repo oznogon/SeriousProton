@@ -33,6 +33,17 @@ static inline b2Vec2 v2b(glm::vec2 v)
     return b2Vec2{v.x / BOX2D_SCALE, v.y / BOX2D_SCALE};
 }
 
+// World positions are double-precision in large-world mode.
+static inline b2Pos v2bPos(glm::dvec2 v)
+{
+    return b2Pos{v.x / static_cast<double>(BOX2D_SCALE), v.y / static_cast<double>(BOX2D_SCALE)};
+}
+
+static inline glm::dvec2 b2v(b2Pos v)
+{
+    return glm::dvec2(v.x * static_cast<double>(BOX2D_SCALE), v.y * static_cast<double>(BOX2D_SCALE));
+}
+
 static b2WorldId worldId = b2_nullWorldId;
 static std::unordered_set<uint64_t> body_tracking;
 
@@ -54,6 +65,11 @@ void CollisionSystem::update(float delta)
 {
     if (!B2_IS_NON_NULL(worldId))
     {
+        // Large-world support requires the double-precision build; the
+        // b2CreateWorldDoublePrecision rename catches link-time mismatches,
+        // this catches a misconfigured build at startup.
+        if (!b2IsDoublePrecision())
+            LOG(Error, "[collisionsystem] Box2D built without BOX2D_DOUBLE_PRECISION, large-world positions will jitter");
         b2WorldDef worldDef = b2DefaultWorldDef();
         worldDef.gravity = b2Vec2{0, 0};
         worldDef.hitEventThreshold = 1.0f;
@@ -84,7 +100,7 @@ void CollisionSystem::update(float delta)
             bodyDef.type = physics.type == Physics::Type::Static ? b2_kinematicBody : b2_dynamicBody;
             bodyDef.userData = ptr;
             bodyDef.enableSleep = false;
-            bodyDef.position = v2b(transform.position);
+            bodyDef.position = v2bPos(transform.position);
             bodyDef.rotation = b2MakeRot(glm::radians(transform.rotation));
             physics.body = b2CreateBody(worldId, &bodyDef);
             body_tracking.insert(b2StoreBodyId(physics.body));
@@ -117,7 +133,7 @@ void CollisionSystem::update(float delta)
 
         if (transform.position_user_set)
         {
-            b2Body_SetTransform(physics.body, v2b(transform.position), b2Body_GetRotation(physics.body));
+            b2Body_SetTransform(physics.body, v2bPos(transform.position), b2Body_GetRotation(physics.body));
             transform.position_user_set = false;
         }
 
@@ -196,9 +212,9 @@ void CollisionSystem::update(float delta)
 
         auto position_delta = glm::length(transform.position - transform.last_send_position);
         auto rotation_delta = std::abs(transform.rotation - transform.last_send_rotation);
-        if (position_delta < 0.5f && rotation_delta < 0.5f) continue;
+        if (position_delta < 0.5 && rotation_delta < 0.5f) continue;
 
-        auto time_between_updates = 1.0f - position_delta / 200.0f - rotation_delta / 100.0f;
+        auto time_between_updates = 1.0f - static_cast<float>(position_delta) / 200.0f - rotation_delta / 100.0f;
         if (time_between_updates < 0.05f) time_between_updates = 0.05f;
 
         if (transform.last_send_time + time_between_updates < now)
@@ -320,23 +336,27 @@ static bool queryCallback(b2ShapeId shapeId, void* context)
     return true;
 }
 
-std::vector<sp::ecs::Entity> CollisionSystem::queryArea(glm::vec2 lowerBound, glm::vec2 upperBound)
+std::vector<sp::ecs::Entity> CollisionSystem::queryArea(glm::dvec2 lowerBound, glm::dvec2 upperBound)
 {
     std::vector<sp::ecs::Entity> list;
+    if (lowerBound.x > upperBound.x) std::swap(lowerBound.x, upperBound.x);
+    if (lowerBound.y > upperBound.y) std::swap(lowerBound.y, upperBound.y);
+    // The AABB is float and relative to the query origin. Passing the lower
+    // corner (in double) as origin keeps bounds small and precise at any
+    // world distance; widen outward so float rounding never drops a shape.
+    b2Pos origin = v2bPos(lowerBound);
     b2AABB aabb;
-    aabb.lowerBound = v2b(lowerBound);
-    aabb.upperBound = v2b(upperBound);
-    if (aabb.lowerBound.x > aabb.upperBound.x)
-        std::swap(aabb.upperBound.x, aabb.lowerBound.x);
-    if (aabb.lowerBound.y > aabb.upperBound.y)
-        std::swap(aabb.upperBound.y, aabb.lowerBound.y);
+    double width = (upperBound.x - lowerBound.x) / static_cast<double>(BOX2D_SCALE);
+    double height = (upperBound.y - lowerBound.y) / static_cast<double>(BOX2D_SCALE);
+    aabb.lowerBound = b2Vec2{b2RoundDownFloat(0.0), b2RoundDownFloat(0.0)};
+    aabb.upperBound = b2Vec2{b2RoundUpFloat(width), b2RoundUpFloat(height)};
     if (B2_IS_NON_NULL(worldId))
-        b2World_OverlapAABB(worldId, b2Pos_zero, aabb, b2DefaultQueryFilter(), queryCallback, &list);
+        b2World_OverlapAABB(worldId, origin, aabb, b2DefaultQueryFilter(), queryCallback, &list);
 
     return list;
 }
 
-RayCastResult CollisionSystem::rayCast(glm::vec2 origin, glm::vec2 direction, float max_distance,
+RayCastResult CollisionSystem::rayCast(glm::dvec2 origin, glm::vec2 direction, float max_distance,
                                        const std::function<bool(sp::ecs::Entity)>& filter)
 {
     RayCastResult result;
@@ -354,7 +374,11 @@ RayCastResult CollisionSystem::rayCast(glm::vec2 origin, glm::vec2 direction, fl
         if (!entity) continue;
         if (filter && !filter(entity)) continue;
 
-        const glm::vec2 local_origin = rotateVec2(origin - transform.getPosition(), -transform.getRotation());
+        // Subtract positions in double, then work in the entity's local frame.
+        const glm::dvec2 delta = origin - transform.getPosition();
+        const double reach = static_cast<double>(max_distance) + static_cast<double>(physics.getLargestDimension());
+        if (delta.x * delta.x + delta.y * delta.y > reach * reach) continue;
+        const glm::vec2 local_origin = toVec2(rotateVec2(delta, -transform.getRotation()));
         const glm::vec2 local_direction = rotateVec2(direction, -transform.getRotation());
 
         float hit_fraction = -1.0f;
@@ -447,14 +471,14 @@ RayCastResult CollisionSystem::rayCast(glm::vec2 origin, glm::vec2 direction, fl
         best_fraction = hit_fraction;
         result.entity = entity;
         result.fraction = hit_fraction;
-        result.point = origin + direction * hit_fraction;
+        result.point = origin + toDVec2(direction) * static_cast<double>(hit_fraction);
         result.normal = rotateVec2(local_normal, transform.getRotation());
     }
 
     return result;
 }
 
-std::vector<sp::ecs::Entity> TransformQuery::queryArea(glm::vec2 lowerBound, glm::vec2 upperBound)
+std::vector<sp::ecs::Entity> TransformQuery::queryArea(glm::dvec2 lowerBound, glm::dvec2 upperBound)
 {
     std::vector<sp::ecs::Entity> result;
 

@@ -3,7 +3,16 @@ project(Box2D VERSION 3.2.0 LANGUAGES C)
 
 file(GLOB source_files src/*.c)
 
+# Large-world support: double-precision world positions (b2Pos). This must be
+# PUBLIC: headers change ABI (b2BodyDef::position, b2Body_GetPosition, ...),
+# and box2d.h renames b2CreateWorld when defined so mismatched TUs fail to link.
+option(BOX2D_DOUBLE_PRECISION "Build Box2D with double-precision world positions for large worlds" ON)
+
 add_library(box2d STATIC ${source_files})
+
+if(BOX2D_DOUBLE_PRECISION)
+    target_compile_definitions(box2d PUBLIC BOX2D_DOUBLE_PRECISION)
+endif()
 
 # Box2D uses C17 for _Static_assert and anonymous unions
 set_target_properties(box2d PROPERTIES

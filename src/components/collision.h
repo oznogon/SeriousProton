@@ -1,7 +1,9 @@
 #pragma once
 
 #include "box2d/id.h"
+#include "vectorUtils.h"
 #include <glm/vec2.hpp>
+#include <cmath>
 
 namespace sp
 {
@@ -13,16 +15,20 @@ class CollisionSystem;
 class Transform
 {
 public:
-    glm::vec2 getPosition() const { return position; }
+    // World position is double-precision so large worlds do not jitter.
+    // Relative/local vectors derived from it should be cast to float after
+    // subtracting in double.
+    glm::dvec2 getPosition() const { return position; }
     float getRotation() const { return rotation; }
 
-    void setPosition(glm::vec2 v)
+    void setPosition(glm::dvec2 v)
     {
         if (v == position) return;
         position = v;
         position_user_set = true;
         multiplayer_dirty = true;
     }
+    void setPosition(glm::vec2 v) { setPosition(glm::dvec2(static_cast<double>(v.x), static_cast<double>(v.y))); }
 
     void setRotation(float angle)
     {
@@ -33,10 +39,53 @@ public:
     }
 
     // Only use the NoReplication version if the client simulates the same movement.
-    void setPositionNoReplication(glm::vec2 v)
+    void setPositionNoReplication(glm::dvec2 v)
     {
         position = v;
         position_user_set = true;
+    }
+    void setPositionNoReplication(glm::vec2 v) { setPositionNoReplication(glm::dvec2(static_cast<double>(v.x), static_cast<double>(v.y))); }
+
+    // Apply an authoritative (server) transform received over the network.
+    // Small corrections are blended instead of teleported, which spreads the
+    // snap that the old instant-setPosition produced over several packets;
+    // large corrections (initial state, teleports, respawns) still snap.
+    // `now` is engine elapsed time in seconds. Only used on clients.
+    void setPositionFromReplication(glm::dvec2 v, float angle, float now)
+    {
+        constexpr double kSnapDistance = 1000.0;
+        constexpr float kSnapAngle = 45.0f;
+        bool snap = !replication_initialized;
+        if (!snap)
+        {
+            glm::dvec2 delta = v - position;
+            double dist2 = delta.x * delta.x + delta.y * delta.y;
+            float angle_delta = angleDifference(angle, rotation);
+            if (dist2 > kSnapDistance * kSnapDistance || std::abs(angle_delta) > kSnapAngle)
+                snap = true;
+        }
+        if (snap)
+        {
+            position = v;
+            rotation = angle;
+        }
+        else
+        {
+            float dt = now - last_replication_time;
+            if (dt < 0.0f) dt = 0.0f;
+            if (dt > 1.0f) dt = 1.0f;
+            // Exponential blend, ~100ms time constant, clamped so sparse
+            // packets still make progress without a full snap.
+            float alpha = 1.0f - std::exp(-dt * 10.0f);
+            if (alpha < 0.15f) alpha = 0.15f;
+            if (alpha > 0.8f) alpha = 0.8f;
+            position += (v - position) * static_cast<double>(alpha);
+            rotation += angleDifference(angle, rotation) * alpha;
+        }
+        replication_initialized = true;
+        last_replication_time = now;
+        position_user_set = true;
+        rotation_user_set = true;
     }
 
     void setRotationNoReplication(float angle)
@@ -49,11 +98,14 @@ private:
     bool rotation_user_set = false;
     bool multiplayer_dirty = false;
 
-    glm::vec2 position{};
+    glm::dvec2 position{};
     float rotation = 0.0f;
 
+    bool replication_initialized = false;
+    float last_replication_time = 0.0f;
+
     float last_send_time = 0.0f;
-    glm::vec2 last_send_position{};
+    glm::dvec2 last_send_position{};
     float last_send_rotation = 0.0f;
 
     friend class sp::CollisionSystem;

@@ -299,7 +299,10 @@ public:
 template<typename T>
 T Tween<T>::tweenApply(float f, const T& value0, const T& value1)
 {
-    return value0 + (value1 - value0) * f;
+    if constexpr (std::is_floating_point_v<T>)
+        return value0 + (value1 - value0) * f;
+    else
+        return value0 + (value1 - value0) * static_cast<typename T::value_type>(f);
 }
 
 template<> glm::u8vec4 Tween<glm::u8vec4>::tweenApply(float f, const glm::u8vec4& value0, const glm::u8vec4& value1);

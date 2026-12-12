@@ -9,7 +9,7 @@ namespace sp {
 struct RayCastResult
 {
     ecs::Entity entity;
-    glm::vec2 point{};
+    glm::dvec2 point{};
     glm::vec2 normal{};
     float fraction = 0.0f;
 
@@ -29,11 +29,11 @@ public:
     static void addHandler(CollisionHandler* handler) { handlers.push_back(handler); }
 
     // query all physics-enabled entities in an area
-    static std::vector<sp::ecs::Entity> queryArea(glm::vec2 lowerBound, glm::vec2 upperBound);
+    static std::vector<sp::ecs::Entity> queryArea(glm::dvec2 lowerBound, glm::dvec2 upperBound);
 
     // Cast a ray against current ECS transforms and physics shapes, returning
     // the nearest accepted hit. The optional filter can reject entities.
-    static RayCastResult rayCast(glm::vec2 origin, glm::vec2 direction, float max_distance,
+    static RayCastResult rayCast(glm::dvec2 origin, glm::vec2 direction, float max_distance,
                                  const std::function<bool(sp::ecs::Entity)>& filter = {});
 private:
     static std::vector<CollisionHandler*> handlers;
@@ -43,7 +43,7 @@ class TransformQuery
 {
 public:
     // query all entities in an area
-    static std::vector<sp::ecs::Entity> queryArea(glm::vec2 lowerBound, glm::vec2 upperBound);
+    static std::vector<sp::ecs::Entity> queryArea(glm::dvec2 lowerBound, glm::dvec2 upperBound);
 };
 
 }

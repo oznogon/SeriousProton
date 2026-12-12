@@ -60,9 +60,9 @@ void TransformReplication::update(sp::io::DataBuffer& packet)
             if (info.has(entity.getIndex())) {
                 auto position_delta = glm::length(p - transform.last_send_position);
                 auto rotation_delta = std::abs(r - transform.last_send_rotation);
-                if (position_delta < 0.5f && rotation_delta < 0.5f)
+                if (position_delta < 0.5 && rotation_delta < 0.5f)
                     continue;
-                auto time_between_updates = 1.0f - position_delta / 200.0f - rotation_delta / 100.0f;
+                auto time_between_updates = 1.0f - static_cast<float>(position_delta) / 200.0f - rotation_delta / 100.0f;
                 if (time_between_updates < 0.05f)
                     time_between_updates = 0.05f;
                 if (transform.last_send_time + time_between_updates > now)
@@ -90,11 +90,11 @@ void TransformReplication::update(sp::io::DataBuffer& packet)
 
 void TransformReplication::receive(sp::ecs::Entity entity, sp::io::DataBuffer& packet)
 {
-    float x, y, r;
+    double x, y;
+    float r;
     packet >> x >> y >> r;
     auto& t = entity.getOrAddComponent<sp::Transform>();
-    t.setPosition({x, y});
-    t.setRotation(r);
+    t.setPositionFromReplication({x, y}, r, engine->getElapsedTime());
 }
 
 void TransformReplication::remove(sp::ecs::Entity entity)
@@ -167,7 +167,7 @@ void PhysicsReplication::receive(sp::ecs::Entity entity, sp::io::DataBuffer& pac
 
 void PhysicsReplication::remove(sp::ecs::Entity entity)
 {
-    entity.removeComponent<sp::Transform>();
+    entity.removeComponent<sp::Physics>();
 }
 
 }
