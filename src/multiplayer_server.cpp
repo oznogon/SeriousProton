@@ -158,8 +158,12 @@ void GameServer::update(float /*gameDelta*/)
 {
     sp::SystemStopwatch update_run_time_clock;    //Clock used to measure how much time this update cycle is costing us.
 
-    if (last_update_time.get() < 1.0f / 60.0f) {
-        return; // Only update 60 times per second even if the game runs at higher FPS.
+    if (last_update_time.get() < 1.0f / 20.0f) {
+        return; // Only update 20 times per second even if the game runs at higher FPS.
+        // This gate caps every server-originated game-state packet: the ECS
+        // packet, legacy MultiplayerObject replication, and socket-queue
+        // flushes (including queued broadcast server commands) all happen
+        // here. Simulation/rendering cadence is unaffected.
     }
     //Calculate our own delta, as we want wall-time delta, the gameDelta can be modified by the current game speed (could even be 0 on pause)
     float delta = last_update_time.restart();
