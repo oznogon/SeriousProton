@@ -73,6 +73,15 @@ void CollisionSystem::update(float delta)
         b2WorldDef worldDef = b2DefaultWorldDef();
         worldDef.gravity = b2Vec2{0, 0};
         worldDef.hitEventThreshold = 1.0f;
+        // Raise Box2D's default 400 Box2D-units/s velocity clamp: with
+        // BOX2D_SCALE=20 that capped EE ships at 8,000 units/s (480k/min)
+        // regardless of warp settings. 2,000 Box2D-units/s = 40,000 EE
+        // units/s (2.4M/min) makes warp 10,000/level at warp 4 reachable
+        // at 100% effectiveness. Trade-off: faster bodies move further
+        // per substep (~8 Box2D metres at 60 Hz with 4 substeps), so
+        // tunneling risk rises versus the stock cap; shipped template
+        // warp speeds stay far below this.
+        worldDef.maximumLinearSpeed = 2000.0f;
         worldId = b2CreateWorld(&worldDef);
     }
     if (delta <= 0.0f) return;
