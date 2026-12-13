@@ -6,9 +6,26 @@
 
 #include <glm/geometric.hpp>
 #include <cmath>
+#include <algorithm>
 
 
 namespace sp::multiplayer {
+
+// Rotation is replicated as a fixed-width uint16 over [0,360) instead of
+// float degrees: 2 bytes instead of 4, at 360/65536 = 0.0055 degree
+// resolution (sub-pixel for headings). Decoding yields [0,360), which the
+// wrap-aware blend in setPositionFromReplication handles.
+static uint16_t encodeRotation(float degrees)
+{
+    double n = std::fmod(std::fmod(static_cast<double>(degrees), 360.0) + 360.0, 360.0);
+    uint32_t q = static_cast<uint32_t>(n * (65536.0 / 360.0));
+    return static_cast<uint16_t>(std::min<uint32_t>(q, 65535));
+}
+
+static float decodeRotation(uint16_t q)
+{
+    return static_cast<float>(q) * (360.0f / 65536.0f);
+}
 
 void TransformReplication::onEntityDestroyed(uint32_t index)
 {
@@ -22,7 +39,8 @@ void TransformReplication::sendAll(sp::io::DataBuffer& packet)
         packet << CMD_ECS_SET_COMPONENT << component_index << entity.getIndex();
         auto p = transform.getPosition();
         auto r = transform.getRotation();
-        packet << p.x << p.y << r;
+        packet << p.x << p.y;
+        packet.writeFixedU16(encodeRotation(r));
     }
 }
 
@@ -69,7 +87,8 @@ void TransformReplication::update(sp::io::DataBuffer& packet)
                     continue;
             }
             update_count++;
-            batch_buffer << entity.getIndex() << p.x << p.y << r;
+            batch_buffer << entity.getIndex() << p.x << p.y;
+            batch_buffer.writeFixedU16(encodeRotation(r));
 
             info.set(entity.getIndex(), entity.getVersion());
             transform.multiplayer_dirty = false;
@@ -91,10 +110,11 @@ void TransformReplication::update(sp::io::DataBuffer& packet)
 void TransformReplication::receive(sp::ecs::Entity entity, sp::io::DataBuffer& packet)
 {
     double x, y;
-    float r;
-    packet >> x >> y >> r;
+    uint16_t rq;
+    packet >> x >> y;
+    packet.readFixedU16(rq);
     auto& t = entity.getOrAddComponent<sp::Transform>();
-    t.setPositionFromReplication({x, y}, r, engine->getElapsedTime());
+    t.setPositionFromReplication({x, y}, decodeRotation(rq), engine->getElapsedTime());
 }
 
 void TransformReplication::remove(sp::ecs::Entity entity)

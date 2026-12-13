@@ -125,6 +125,14 @@ public:
         appendRaw(&f, sizeof(f));
     }
 
+    // Fixed-width 2-byte unsigned, unlike write(uint16_t) which is VLQ.
+    // For fields sent at high rate where a predictable 2 bytes beats
+    // VLQ's variable 1-3 bytes (e.g. quantized rotation).
+    void writeFixedU16(const uint16_t v)
+    {
+        appendRaw(&v, sizeof(v));
+    }
+
     void write(std::string_view s)
     {
         write(static_cast<uint32_t>(s.length()));
@@ -206,6 +214,13 @@ public:
         if (read_index + sizeof(f) > buffer.size()) { f = 0; return; }
         memcpy(&f, &buffer[read_index], sizeof(f));
         read_index += sizeof(f);
+    }
+
+    void readFixedU16(uint16_t& v)
+    {
+        if (read_index + sizeof(v) > buffer.size()) { v = 0; return; }
+        memcpy(&v, &buffer[read_index], sizeof(v));
+        read_index += sizeof(v);
     }
 
     void read(string& s)
