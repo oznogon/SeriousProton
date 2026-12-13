@@ -34,14 +34,30 @@ void TransformReplication::onEntityDestroyed(uint32_t index)
 
 void TransformReplication::sendAll(sp::io::DataBuffer& packet)
 {
+    // Batched framing (one header per chunk, as in update()) instead of a
+    // per-entity CMD + component_index prefix: saves ~3 B/entity on join.
+    batch_buffer.clear();
+    uint32_t count = 0;
+    auto flush = [&]() {
+        if (count == 0) return;
+        if (count == 1)
+            packet << CMD_ECS_SET_COMPONENT << component_index;
+        else
+            packet << CMD_ECS_SET_COMPONENT_BATCH << component_index << static_cast<uint16_t>(count);
+        packet.write(batch_buffer);
+        batch_buffer.clear();
+        count = 0;
+    };
     for(auto [entity, transform] : sp::ecs::Query<sp::Transform>())
     {
-        packet << CMD_ECS_SET_COMPONENT << component_index << entity.getIndex();
         auto p = transform.getPosition();
         auto r = transform.getRotation();
-        packet << p.x << p.y;
-        packet.writeFixedU16(encodeRotation(r));
+        batch_buffer << entity.getIndex() << p.x << p.y;
+        batch_buffer.writeFixedU16(encodeRotation(r));
+        count++;
+        if (count >= 65535) flush();
     }
+    flush();
 }
 
 void TransformReplication::update(sp::io::DataBuffer& packet)
@@ -129,12 +145,28 @@ void PhysicsReplication::onEntityDestroyed(uint32_t index)
 
 void PhysicsReplication::sendAll(sp::io::DataBuffer& packet)
 {
+    // Batched framing (see TransformReplication::sendAll).
+    sp::io::DataBuffer batch;
+    uint32_t count = 0;
+    auto flush = [&]() {
+        if (count == 0) return;
+        if (count == 1)
+            packet << CMD_ECS_SET_COMPONENT << component_index;
+        else
+            packet << CMD_ECS_SET_COMPONENT_BATCH << component_index << static_cast<uint16_t>(count);
+        packet.write(batch);
+        batch.clear();
+        count = 0;
+    };
     for(auto [entity, physics] : sp::ecs::Query<sp::Physics>())
     {
-        packet << CMD_ECS_SET_COMPONENT << component_index << entity.getIndex();
-        packet << uint32_t(3) << physics.type << physics.shape << physics.size.x << physics.size.y;
-        packet << physics.linear_velocity.x << physics.linear_velocity.y << physics.angular_velocity;
+        batch << entity.getIndex();
+        batch << uint32_t(3) << physics.type << physics.shape << physics.size.x << physics.size.y;
+        batch << physics.linear_velocity.x << physics.linear_velocity.y << physics.angular_velocity;
+        count++;
+        if (count >= 65535) flush();
     }
+    flush();
 }
 
 void PhysicsReplication::update(sp::io::DataBuffer& packet)
