@@ -84,14 +84,25 @@ void TransformReplication::update(sp::io::DataBuffer& packet)
     }
 
     batch_buffer.clear();
+    delta_buffer.clear();
     uint16_t update_count = 0;
+    uint32_t delta_count = 0;
     auto now = engine->getElapsedTime();
+
+    auto flush_delta = [&]() {
+        if (delta_count == 0) return;
+        packet << CMD_ECS_SET_COMPONENT_DELTA_BATCH << component_index << static_cast<uint16_t>(delta_count);
+        packet.write(delta_buffer);
+        delta_buffer.clear();
+        delta_count = 0;
+    };
 
     for(auto [entity, transform] : sp::ecs::Query<sp::Transform>()) {
         if (!info.has(entity.getIndex()) || transform.multiplayer_dirty) {
             auto p = transform.getPosition();
             auto r = transform.getRotation();
-            if (info.has(entity.getIndex())) {
+            const bool has_info = info.has(entity.getIndex());
+            if (has_info) {
                 auto position_delta = glm::length(p - transform.last_send_position);
                 auto rotation_delta = std::abs(r - transform.last_send_rotation);
                 if (position_delta < 0.5 && rotation_delta < 0.5f)
@@ -102,9 +113,22 @@ void TransformReplication::update(sp::io::DataBuffer& packet)
                 if (transform.last_send_time + time_between_updates > now)
                     continue;
             }
-            update_count++;
-            batch_buffer << entity.getIndex() << p.x << p.y;
-            batch_buffer.writeFixedU16(encodeRotation(r));
+            // Absolute keyframe every 512 delta updates (bounds client-side
+            // accumulation drift) and on first send; float deltas otherwise.
+            bool keyframe = !has_info || transform.updates_since_keyframe >= 512;
+            if (keyframe) {
+                update_count++;
+                batch_buffer << entity.getIndex() << p.x << p.y;
+                batch_buffer.writeFixedU16(encodeRotation(r));
+                transform.updates_since_keyframe = 0;
+            } else {
+                glm::dvec2 d = p - transform.last_send_position;
+                delta_buffer << entity.getIndex() << static_cast<float>(d.x) << static_cast<float>(d.y);
+                delta_buffer.writeFixedU16(encodeRotation(r));
+                delta_count++;
+                transform.updates_since_keyframe++;
+                if (delta_count >= 65535) flush_delta();
+            }
 
             info.set(entity.getIndex(), entity.getVersion());
             transform.multiplayer_dirty = false;
@@ -121,6 +145,7 @@ void TransformReplication::update(sp::io::DataBuffer& packet)
         packet << CMD_ECS_SET_COMPONENT_BATCH << component_index << update_count;
         packet.write(batch_buffer);
     }
+    flush_delta();
 }
 
 void TransformReplication::receive(sp::ecs::Entity entity, sp::io::DataBuffer& packet)
@@ -131,6 +156,16 @@ void TransformReplication::receive(sp::ecs::Entity entity, sp::io::DataBuffer& p
     packet.readFixedU16(rq);
     auto& t = entity.getOrAddComponent<sp::Transform>();
     t.setPositionFromReplication({x, y}, decodeRotation(rq), engine->getElapsedTime());
+}
+
+void TransformReplication::receiveDelta(sp::ecs::Entity entity, sp::io::DataBuffer& packet)
+{
+    float dx, dy;
+    uint16_t rq;
+    packet >> dx >> dy;
+    packet.readFixedU16(rq);
+    auto& t = entity.getOrAddComponent<sp::Transform>();
+    t.setPositionFromReplicationDelta({static_cast<double>(dx), static_cast<double>(dy)}, decodeRotation(rq), engine->getElapsedTime());
 }
 
 void TransformReplication::remove(sp::ecs::Entity entity)

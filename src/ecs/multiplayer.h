@@ -17,6 +17,9 @@ public:
     virtual void sendAll(sp::io::DataBuffer& packet) = 0;
     virtual void update(sp::io::DataBuffer& packet) = 0;
     virtual void receive(sp::ecs::Entity entity, sp::io::DataBuffer& packet) = 0;   //Called from client
+    // Delta variant of receive(), used by CMD_ECS_SET_COMPONENT_DELTA_BATCH.
+    // Only TransformReplication overrides this; default falls back to receive().
+    virtual void receiveDelta(sp::ecs::Entity entity, sp::io::DataBuffer& packet) { receive(entity, packet); }
     virtual void remove(sp::ecs::Entity entity) = 0;                                //Called from client
 };
 

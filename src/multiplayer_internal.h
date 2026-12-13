@@ -32,5 +32,6 @@ static constexpr uint8_t CMD_ECS_SET_COMPONENT = 0x02;
 static constexpr uint8_t CMD_ECS_DEL_COMPONENT = 0x03;
 static constexpr uint8_t CMD_ECS_SET_COMPONENT_BATCH = 0x04;
 static constexpr uint8_t CMD_ECS_DEL_COMPONENT_BATCH = 0x05;
+static constexpr uint8_t CMD_ECS_SET_COMPONENT_DELTA_BATCH = 0x06;
 
 #endif//MULTIPLAYER_INTERNAL_H

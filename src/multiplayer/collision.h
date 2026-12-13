@@ -14,10 +14,12 @@ public:
     void sendAll(sp::io::DataBuffer& packet) override;
     void update(sp::io::DataBuffer& packet) override;
     void receive(sp::ecs::Entity entity, sp::io::DataBuffer& packet) override;
+    void receiveDelta(sp::ecs::Entity entity, sp::io::DataBuffer& packet) override;
     void remove(sp::ecs::Entity entity) override;
 
 private:
     sp::io::DataBuffer batch_buffer;
+    sp::io::DataBuffer delta_buffer;
 };
 
 class PhysicsReplication : public sp::ecs::ComponentReplicationBase

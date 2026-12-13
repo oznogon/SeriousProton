@@ -84,8 +84,27 @@ public:
         }
         replication_initialized = true;
         last_replication_time = now;
+        replication_target_position = v;
+        has_replication_target = true;
         position_user_set = true;
         rotation_user_set = true;
+    }
+
+    // Delta variant of setPositionFromReplication: advances the tracked
+    // authoritative target by a relative delta (sent since the last
+    // absolute keyframe), then blends toward the reconstructed absolute
+    // position exactly as the absolute path does. Accumulation error is
+    // bounded by periodic keyframes from the server (see
+    // TransformReplication), and TCP delivery is reliable/ordered.
+    void setPositionFromReplicationDelta(glm::dvec2 delta, float angle, float now)
+    {
+        if (!has_replication_target)
+        {
+            replication_target_position = position;
+            has_replication_target = true;
+        }
+        replication_target_position += delta;
+        setPositionFromReplication(replication_target_position, angle, now);
     }
 
     void setRotationNoReplication(float angle)
@@ -103,6 +122,11 @@ private:
 
     bool replication_initialized = false;
     float last_replication_time = 0.0f;
+    glm::dvec2 replication_target_position{};
+    bool has_replication_target = false;
+    // Server-side: delta updates sent since the last absolute keyframe.
+    // Starts at the keyframe interval so the first send is absolute.
+    uint32_t updates_since_keyframe = 512;
 
     float last_send_time = 0.0f;
     glm::dvec2 last_send_position{};
