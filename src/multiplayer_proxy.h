@@ -12,6 +12,9 @@ class GameServerProxy : public Updatable
     constexpr static float HEARTBEAT_TIME = 0.5;
     // if the server doesn't send us any data for this long, disconnect
     constexpr static float NO_DATA_DISCONNECT_TIME = 20.0f;
+    // Outgoing packets are queued and flushed this often, at most, in seconds.
+    constexpr static float SEND_INTERVAL = 0.05f; // 20 Hz
+    sp::SystemStopwatch last_send_time;
 
     sp::io::network::UdpSocket broadcast_listen_socket;
     sp::io::network::TcpListener listen_socket;

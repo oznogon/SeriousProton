@@ -44,10 +44,16 @@ static string demangle(const char* mangled_name)
     return result;
 }
 
+// Size of the VLQ length prefix StreamSocket prepends to every queued DataBuffer.
+static int packetFramingSize(int packet_size)
+{
+    return static_cast<int>(sp::io::DataBuffer(uint32_t(packet_size)).getDataSize());
+}
+
 #define ADD_MULTIPLAYER_STATS(name, bytes) do { \
-    if (collect_network_stats) { \
+    if (collect_network_stats || collect_packet_sizes) { \
         auto _b = (bytes); \
-        if (_b) multiplayer_stats[(name)] += _b; \
+        if (_b) addNetworkStat((name), _b); \
     } \
 } while(0)
 
@@ -149,6 +155,26 @@ void GameServer::connectToProxy(sp::io::network::Address address, int port)
     client_list.push_back(std::move(info));
 }
 
+void GameServer::addNetworkStat(const string& name, int bytes)
+{
+    if (collect_network_stats)
+        multiplayer_stats[name] += bytes;
+    if (collect_packet_sizes)
+        current_packet_sizes[name] += bytes;
+}
+
+void GameServer::setCollectNetworkStats(bool enable)
+{
+    collect_network_stats = enable;
+    if (enable)
+    {
+        multiplayer_stats.clear();
+        multiplayer_stats_dump_timer.repeat(1.0f);
+    }
+    else
+        multiplayer_stats_dump_timer.stop();
+}
+
 void GameServer::destroy()
 {
 #ifndef __EMSCRIPTEN__
@@ -188,9 +214,9 @@ void GameServer::update(float /*gameDelta*/)
 {
     sp::SystemStopwatch update_run_time_clock;    //Clock used to measure how much time this update cycle is costing us.
 
-    if (last_update_time.get() < 1.0f / 60.0f) {
-        return; // Only update 60 times per second even if the game runs at higher FPS.
-    }
+     // Cap server updates even if the sim runs at higher FPS.
+    if (last_update_time.get() < 0.05f /* 20 Hz */) return;
+
     //Calculate our own delta, as we want wall-time delta, the gameDelta can be modified by the current game speed (could even be 0 on pause)
     float delta = last_update_time.restart();
 
@@ -203,13 +229,13 @@ void GameServer::update(float /*gameDelta*/)
         sp::io::DataBuffer packet;
         packet << CMD_SET_GAME_SPEED << lastGameSpeed;
         sendAll(packet);
+        ADD_MULTIPLAYER_STATS("CMD:SET_GAME_SPEED", packet.getDataSize());
     }
 
     //Replicate ECS data, we send this as one big packet so ECS state is always consistent on the client.
     sp::io::DataBuffer ecs_packet;
     ecs_packet << CMD_ECS_UPDATE;
     auto empty_ecs_packet_size = ecs_packet.getDataSize();
-    auto ecs_overhead_size = empty_ecs_packet_size;
     //  For each entity, check which version number we last transmitted and if it is changed, transmit creation/deletion of entities.
     ecs_entity_version.resize(sp::ecs::Entity::entity_version.size(), std::numeric_limits<uint32_t>::max());
     for(uint32_t index=0; index<sp::ecs::Entity::entity_version.size(); index++) {
@@ -225,17 +251,18 @@ void GameServer::update(float /*gameDelta*/)
                 ecs_packet << CMD_ECS_ENTITY_CREATE << index << ecs_entity_version[index];
         }
     }
+    auto ecs_entity_size = ecs_packet.getDataSize();
     //  For each component type, check which components are added/changed/deleted and send that over.
     if (!client_list.empty()) {
         for(auto& ecsrb : sp::ecs::MultiplayerReplication::list) {
             auto pre_size = ecs_packet.getDataSize();
             ecsrb->update(ecs_packet);
             ADD_MULTIPLAYER_STATS("ECS:UPDATE:" + demangle(typeid(*ecsrb).name()), ecs_packet.getDataSize() - pre_size);
-            ecs_overhead_size += ecs_packet.getDataSize() - pre_size;
         }
         if (ecs_packet.getDataSize() > empty_ecs_packet_size) {
             sendAll(ecs_packet);
-            ADD_MULTIPLAYER_STATS("ECS:OVERHEAD", ecs_packet.getDataSize() - ecs_overhead_size);
+            ADD_MULTIPLAYER_STATS("ECS:HEADER", empty_ecs_packet_size);
+            ADD_MULTIPLAYER_STATS("ECS:ENTITY", ecs_entity_size - empty_ecs_packet_size);
         }
     }
 
@@ -275,12 +302,15 @@ void GameServer::update(float /*gameDelta*/)
                         packet << int16_t(n);
                         (obj->memberReplicationInfo[n].sendFunction)(obj->memberReplicationInfo[n].ptr, packet);
                         cnt++;
+                        if (collect_network_stats || collect_packet_sizes)
+                        {
 #ifdef DEBUG
-                        string _member_name = obj->multiplayerClassIdentifier + "::" + obj->memberReplicationInfo[n].name;
+                            string _member_name = obj->multiplayerClassIdentifier + "::" + obj->memberReplicationInfo[n].name;
 #else
-                        string _member_name = obj->multiplayerClassIdentifier + "::" + "member_" + string(n);
+                            string _member_name = obj->multiplayerClassIdentifier + "::" + "member_" + string(n);
 #endif
-                        ADD_MULTIPLAYER_STATS(_member_name, packet.getDataSize() - packet_size);
+                            ADD_MULTIPLAYER_STATS(_member_name, packet.getDataSize() - packet_size);
+                        }
 
                         obj->memberReplicationInfo[n].update_timeout = obj->memberReplicationInfo[n].update_delay;
                     }
@@ -576,6 +606,9 @@ void GameServer::update(float /*gameDelta*/)
         last_network_stats_snapshot = multiplayer_stats;
         multiplayer_stats.clear();
     }
+    last_packet_sizes = current_packet_sizes;
+    current_packet_sizes.clear();
+    packet_size_tick_counter++;
     update_run_time = update_run_time_clock.get();
 }
 
@@ -606,6 +639,7 @@ void GameServer::replicateInitialData(std::function<void(sp::io::DataBuffer&)> s
     // always consistent on the client.
     sp::io::DataBuffer ecs_packet;
     ecs_packet << CMD_ECS_UPDATE;
+    auto empty_initial_ecs_size = ecs_packet.getDataSize();
 
     // For each entity, check which version number we last transmitted. If it
     // changed, transmit creation/deletion of entities.
@@ -615,12 +649,20 @@ void GameServer::replicateInitialData(std::function<void(sp::io::DataBuffer&)> s
             ecs_packet << CMD_ECS_ENTITY_CREATE << index << ecs_entity_version[index];
     }
 
+    ADD_MULTIPLAYER_STATS("INITIAL:ECS:ENTITY", static_cast<int>(ecs_packet.getDataSize()) - static_cast<int>(empty_initial_ecs_size));
+
     // For each component type, send all existing components.
     for (auto& ecsrb : sp::ecs::MultiplayerReplication::list)
+    {
+        auto pre_size = ecs_packet.getDataSize();
         ecsrb->sendAll(ecs_packet);
+        ADD_MULTIPLAYER_STATS("INITIAL:ECS:UPDATE:" + demangle(typeid(*ecsrb).name()), ecs_packet.getDataSize() - pre_size);
+    }
 
     sendDataCounter += ecs_packet.getDataSize();
     send_packet(ecs_packet);
+    ADD_MULTIPLAYER_STATS("INITIAL:ECS:HEADER", empty_initial_ecs_size);
+    ADD_MULTIPLAYER_STATS("TRANSPORT:FRAMING", packetFramingSize(ecs_packet.getDataSize()));
 
     // On a new client, first create all existing objects and update all values.
     for (std::unordered_map<int32_t, P<MultiplayerObject> >::iterator i=objectMap.begin(); i != objectMap.end(); i++)
@@ -633,6 +675,8 @@ void GameServer::replicateInitialData(std::function<void(sp::io::DataBuffer&)> s
 
             sendDataCounter += packet.getDataSize();
             send_packet(packet);
+            ADD_MULTIPLAYER_STATS(obj->multiplayerClassIdentifier + "::CREATE:INITIAL", packet.getDataSize());
+            ADD_MULTIPLAYER_STATS("TRANSPORT:FRAMING", packetFramingSize(packet.getDataSize()));
         }
     }
 }
@@ -643,11 +687,15 @@ void GameServer::handleNewClient(ClientInfo& info)
         sp::io::DataBuffer packet;
         packet << CMD_SET_CLIENT_ID << info.client_id;
         info.socket->queue(packet);
+        ADD_MULTIPLAYER_STATS("INITIAL:HANDSHAKE", packet.getDataSize());
+        ADD_MULTIPLAYER_STATS("TRANSPORT:FRAMING", packetFramingSize(packet.getDataSize()));
     }
     {
         sp::io::DataBuffer packet;
         packet << CMD_SET_GAME_SPEED << lastGameSpeed;
         info.socket->queue(packet);
+        ADD_MULTIPLAYER_STATS("INITIAL:HANDSHAKE", packet.getDataSize());
+        ADD_MULTIPLAYER_STATS("TRANSPORT:FRAMING", packetFramingSize(packet.getDataSize()));
     }
 
     onNewClient(info.client_id);
@@ -663,12 +711,16 @@ void GameServer::handleNewProxy(ClientInfo& info, int32_t temp_id)
         sp::io::DataBuffer packet;
         packet << CMD_SET_PROXY_CLIENT_ID << temp_id << nextclient_id;
         info.socket->queue(packet);
+        ADD_MULTIPLAYER_STATS("INITIAL:HANDSHAKE", packet.getDataSize());
+        ADD_MULTIPLAYER_STATS("TRANSPORT:FRAMING", packetFramingSize(packet.getDataSize()));
         nextclient_id++;
     }
     {
         sp::io::DataBuffer packet;
         packet << CMD_SET_GAME_SPEED << lastGameSpeed;
         info.socket->queue(packet);
+        ADD_MULTIPLAYER_STATS("INITIAL:HANDSHAKE", packet.getDataSize());
+        ADD_MULTIPLAYER_STATS("TRANSPORT:FRAMING", packetFramingSize(packet.getDataSize()));
     }
 
     sp::io::DataBuffer target_packet;
@@ -678,6 +730,8 @@ void GameServer::handleNewProxy(ClientInfo& info, int32_t temp_id)
     replicateInitialData([&](auto& packet) {
         info.socket->queue(target_packet);
         info.socket->queue(packet);
+        ADD_MULTIPLAYER_STATS("INITIAL:PROXY_TARGET", target_packet.getDataSize());
+        ADD_MULTIPLAYER_STATS("TRANSPORT:FRAMING", packetFramingSize(target_packet.getDataSize()));
     });
 }
 
@@ -761,7 +815,11 @@ void GameServer::broadcastServerCommandFromObject(int32_t id, sp::io::DataBuffer
 {
     sp::io::DataBuffer p;
     p << CMD_SERVER_COMMAND << id;
+    auto header_size = p.getDataSize();
     p.appendRaw(packet.getData(), packet.getDataSize());
+    auto obj = getObjectById(id);
+    ADD_MULTIPLAYER_STATS("SERVER_COMMAND:" + (obj ? obj->multiplayerClassIdentifier : string("UNKNOWN")), p.getDataSize() - header_size);
+    ADD_MULTIPLAYER_STATS("SERVER_COMMAND:OVERHEAD", header_size);
     sendAll(p);
 }
 
@@ -769,6 +827,8 @@ void GameServer::keepAliveAll()
 {
     sp::io::DataBuffer packet;
     packet << CMD_ALIVE;
+    ADD_MULTIPLAYER_STATS("CMD:ALIVE", packet.getDataSize());
+    ADD_MULTIPLAYER_STATS("TRANSPORT:FRAMING", packetFramingSize(packet.getDataSize()));
     sendDataCounterPerClient += packet.getDataSize();
     for (auto& client : client_list)
     {
@@ -782,6 +842,7 @@ void GameServer::keepAliveAll()
 
 void GameServer::sendAll(sp::io::DataBuffer& packet)
 {
+    ADD_MULTIPLAYER_STATS("TRANSPORT:FRAMING", packetFramingSize(packet.getDataSize()));
     sendDataCounterPerClient += packet.getDataSize();
     for (auto& client : client_list)
     {

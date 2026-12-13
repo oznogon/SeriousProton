@@ -16,6 +16,7 @@
 #include "timer.h"
 
 #include <stdint.h>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 #include <thread>
@@ -74,6 +75,11 @@ private:
     sp::SystemTimer multiplayer_stats_dump_timer;
     std::unordered_map<string, int> multiplayer_stats;
     std::unordered_map<string, int> last_network_stats_snapshot;
+
+    bool collect_packet_sizes = false;
+    std::map<string, int> current_packet_sizes;
+    std::map<string, int> last_packet_sizes;
+    uint32_t packet_size_tick_counter = 0;
 
     enum EClientReceiveState
     {
@@ -141,7 +147,22 @@ public:
     inline float getSendDataRatePerClient() { return sendDataRatePerClient; }
     inline float getUpdateTime() { return update_run_time; }
 
-    void setCollectNetworkStats(bool enable) { collect_network_stats = enable; }
+    void setCollectNetworkStats(bool enable);
+
+    // Per-tick packet sizes (bytes per client) by component, for the debug packet graph.
+    using PacketSizes = std::map<string, int>;
+    void setCollectPacketSizes(bool enable)
+    {
+        collect_packet_sizes = enable;
+        if (!enable)
+        {
+            current_packet_sizes.clear();
+            last_packet_sizes.clear();
+        }
+    }
+    bool isCollectingPacketSizes() const { return collect_packet_sizes; }
+    const PacketSizes& getPacketSizes() const { return last_packet_sizes; }
+    uint32_t getPacketSizeTick() const { return packet_size_tick_counter; }
 
     int getClientCount();
     std::vector<std::pair<int32_t, int32_t>> getClientPings();
@@ -178,6 +199,7 @@ private:
     void sendProxyRegistryHeartbeat();
     void sendProxyRegistryDeregister();
 
+    void addNetworkStat(const string& name, int bytes);
     void handleBroadcastUDPSocket(float delta);
 
     friend class MultiplayerObject;

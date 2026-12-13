@@ -149,7 +149,7 @@ void GameClient::update(float /*delta*/)
                     {
                         reply.clear();
                         reply << CMD_CLIENT_SEND_AUTH << static_cast<int32_t>(version_number) << string("");
-                        socket->send(reply);
+                        socket->queue(reply);
                     }
                     else status = WaitingForPassword;
                 }
@@ -163,7 +163,7 @@ void GameClient::update(float /*delta*/)
                 // Send response to calculate ping.
                 reply.clear();
                 reply << CMD_ALIVE_RESP;
-                socket->send(reply);
+                socket->queue(reply);
                 break;
             default:
                 LOG(Error, "[sp-gameclient] Unknown command from server: ", command);
@@ -274,7 +274,7 @@ void GameClient::update(float /*delta*/)
                 // send response to calculate ping
                 reply.clear();
                 reply << CMD_ALIVE_RESP;
-                socket->send(reply);
+                socket->queue(reply);
                 break;
             case CMD_ALIVE_RESP:
                 // do nothing
@@ -393,7 +393,13 @@ void GameClient::update(float /*delta*/)
         heartbeat_timer.start(HEARTBEAT_TIME);
         sp::io::DataBuffer ping;
         ping << CMD_ALIVE;
-        socket->send(ping);
+        socket->queue(ping);
+    }
+
+    if (socket->getState() == sp::io::network::StreamSocket::State::Connected && last_send_time.get() >= SEND_INTERVAL)
+    {
+        last_send_time.restart();
+        socket->sendSendQueue();
     }
 
     if (socket->getState() == sp::io::network::StreamSocket::State::Closed || no_data_timeout.isExpired())
@@ -407,7 +413,8 @@ void GameClient::update(float /*delta*/)
 
 void GameClient::sendPacket(sp::io::DataBuffer& packet)
 {
-    socket->send(packet);
+    if (socket->getState() == sp::io::network::StreamSocket::State::Connected)
+        socket->queue(packet);
 }
 
 void GameClient::sendPassword(string password)
@@ -417,7 +424,7 @@ void GameClient::sendPassword(string password)
     disconnect_reason = DisconnectReason::BadCredentials;
     sp::io::DataBuffer reply;
     reply << CMD_CLIENT_SEND_AUTH << int32_t(version_number) << password;
-    socket->send(reply);
+    socket->queue(reply);
 
     status = Authenticating;
 }

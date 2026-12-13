@@ -2,6 +2,11 @@
 
 #include "box2d/id.h"
 #include <glm/vec2.hpp>
+#include <glm/geometric.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <deque>
 
 namespace sp
 {
@@ -32,7 +37,8 @@ public:
         multiplayer_dirty = true;
     }
 
-    // Only use the NoReplication version if the client simulates the same movement.
+    // Use the NoReplication version only if the client simulates the same
+    // movement.
     void setPositionNoReplication(glm::vec2 v)
     {
         position = v;
@@ -44,7 +50,97 @@ public:
         rotation = angle;
         rotation_user_set = true;
     }
+
+    // Interpolate Transforms on clients between updates.
+    void addInterpolationSnapshot(glm::vec2 new_position, float new_rotation, float time)
+    {
+        if (!interpolation_buffer.empty())
+        {
+            auto& last = interpolation_buffer.back();
+            // Teleports (jump, warp, internal dock/undock, respawn), long
+            // network stalls, and out-of-order timestamps invalidate history.
+            if (glm::length(new_position - last.position) > 1000.0f
+                || time - last.time > 1.0f
+                || time < last.time
+            )
+                interpolation_buffer.clear();
+        }
+
+        interpolation_buffer.push_back({time, new_position, new_rotation});
+
+        while (interpolation_buffer.size() > 32)
+            interpolation_buffer.pop_front();
+    }
+
+    // Sample the interpolated Transform at the given time. Times after the
+    // newest snapshot extrapolate along the last segment, bounded, so sparse
+    // updates fallback instead of freezing on the newest snapshot.
+    bool getInterpolatedTransform(float time, glm::vec2& out_position, float& out_rotation)
+    {
+        if (interpolation_buffer.empty()) return false;
+
+        auto rotationDeltaBetween = [](float from, float to)
+        {
+            float delta = std::fmod(to - from + 180.0f, 360.0f);
+            if (delta < 0.0f) delta += 360.0f;
+            return delta - 180.0f;
+        };
+
+        if (time <= interpolation_buffer.front().time)
+        {
+            out_position = interpolation_buffer.front().position;
+            out_rotation = interpolation_buffer.front().rotation;
+            return true;
+        }
+
+        if (time >= interpolation_buffer.back().time)
+        {
+            auto& last = interpolation_buffer.back();
+
+            if (interpolation_buffer.size() < 2)
+            {
+                out_position = last.position;
+                out_rotation = last.rotation;
+                return true;
+            }
+
+            auto& prev = interpolation_buffer[interpolation_buffer.size() - 2];
+            const float span = last.time - prev.time;
+            const float ahead = std::min(time - last.time, 0.25f);
+            const float factor = span > 0.0f ? ahead / span : 0.0f;
+            out_position = last.position + (last.position - prev.position) * factor;
+            out_rotation = last.rotation + rotationDeltaBetween(prev.rotation, last.rotation) * factor;
+
+            // Keep only the last two snapshots for extrapolation.
+            while (interpolation_buffer.size() > 2)
+                interpolation_buffer.pop_front();
+
+            return true;
+        }
+
+        // Prune snapshots that interpolation won't reach again, then lerp the
+        // bracketing pair.
+        while (interpolation_buffer.size() > 1 && interpolation_buffer[1].time <= time)
+            interpolation_buffer.pop_front();
+
+        auto& first = interpolation_buffer.front();
+        auto& second = interpolation_buffer[1];
+        const float span = second.time - first.time;
+        const float factor = span > 0.0f ? (time - first.time) / span : 0.0f;
+        out_position = first.position + (second.position - first.position) * factor;
+        out_rotation = first.rotation + rotationDeltaBetween(first.rotation, second.rotation) * factor;
+
+        return true;
+    }
 private:
+    // Buffer an entity's state for future interpolation.
+    struct InterpolationSnapshot
+    {
+        float time;
+        glm::vec2 position;
+        float rotation;
+    };
+    std::deque<InterpolationSnapshot> interpolation_buffer;
     bool position_user_set = false;
     bool rotation_user_set = false;
     bool multiplayer_dirty = false;

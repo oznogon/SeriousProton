@@ -33,8 +33,7 @@ public:
 
     // Cast a ray against current ECS transforms and physics shapes, returning
     // the nearest accepted hit. The optional filter can reject entities.
-    static RayCastResult rayCast(glm::vec2 origin, glm::vec2 direction, float max_distance,
-                                 const std::function<bool(sp::ecs::Entity)>& filter = {});
+    static RayCastResult rayCast(glm::vec2 origin, glm::vec2 direction, float max_distance, const std::function<bool(sp::ecs::Entity)>& filter = {});
 private:
     static std::vector<CollisionHandler*> handlers;
 };

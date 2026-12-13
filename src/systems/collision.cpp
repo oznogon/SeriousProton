@@ -198,14 +198,13 @@ void CollisionSystem::update(float delta)
         auto rotation_delta = std::abs(transform.rotation - transform.last_send_rotation);
         if (position_delta < 0.5f && rotation_delta < 0.5f) continue;
 
-        auto time_between_updates = 1.0f - position_delta / 200.0f - rotation_delta / 100.0f;
-        if (time_between_updates < 0.05f) time_between_updates = 0.05f;
-
-        if (transform.last_send_time + time_between_updates < now)
+        // Mark dirty at the network tick rate once an entity has moved,
+        // matching TransformReplication.
+        if (transform.last_send_time + 0.05f /* 20 Hz */ < now)
             transform.multiplayer_dirty = true;
     }
 
-    for (auto it = body_tracking.begin(); it != body_tracking.end(); )
+    for (auto it = body_tracking.begin(); it != body_tracking.end();)
     {
         if (active_bodies.find(*it) == active_bodies.end())
         {
