@@ -24,6 +24,8 @@ class GameClient : public Updatable
     constexpr static float NO_DATA_DISCONNECT_TIME = 20.0f;
     // If the socket doesn't reach the connected state, time out and disconnect.
     constexpr static float CONNECT_TIMEOUT = 15.0f;
+    // Outgoing packets are queued and flushed this often, at most, in seconds.
+    constexpr static float SEND_INTERVAL = 0.05f; // 20Hz
 public:
     std::vector<sp::ecs::Entity> entity_mapping;
 
@@ -57,6 +59,7 @@ private:
     sp::SystemTimer no_data_timeout;
     sp::SystemTimer heartbeat_timer;
     sp::SystemStopwatch connect_time;
+    sp::SystemStopwatch last_send_time;
     NetworkAudioStreamManager audio_stream_manager;
 
     DisconnectReason disconnect_reason{ DisconnectReason::Unknown };

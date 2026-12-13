@@ -91,7 +91,7 @@ void GameServerProxy::update(float delta)
 
                     sp::io::DataBuffer reply;
                     reply << CMD_CLIENT_SEND_AUTH << int32_t(server_version) << string(password);
-                    main_socket->send(reply);
+                    main_socket->queue(reply);
                 }
                 break;
             case CMD_SET_CLIENT_ID:
@@ -101,7 +101,7 @@ void GameServerProxy::update(float delta)
                 {
                     sp::io::DataBuffer reply;
                     reply << CMD_ALIVE_RESP;
-                    main_socket->send(reply);
+                    main_socket->queue(reply);
                 }
                 sendAll(packet);
                 break;
@@ -142,7 +142,7 @@ void GameServerProxy::update(float delta)
                             {
                                 sp::io::DataBuffer proxied_packet;
                                 proxied_packet << CMD_SET_CLIENT_ID << info.client_id;
-                                info.socket->send(proxied_packet);
+                                info.socket->queue(proxied_packet);
                             }
                         }
                     }
@@ -159,7 +159,7 @@ void GameServerProxy::update(float delta)
             heartbeat_timer.start(HEARTBEAT_TIME);
             sp::io::DataBuffer ping;
             ping << CMD_ALIVE;
-            main_socket->send(ping);
+            main_socket->queue(ping);
         }
 
         if (main_socket->getState() == sp::io::network::StreamSocket::State::Closed || no_data_timeout.isExpired())
@@ -184,7 +184,7 @@ void GameServerProxy::update(float delta)
         {
             sp::io::DataBuffer packet;
             packet << CMD_REQUEST_AUTH << int32_t(server_version) << bool(password != "");
-            info.socket->send(packet);
+            info.socket->queue(packet);
         }
         client_list.emplace_back(std::move(info));
     }
@@ -224,7 +224,7 @@ void GameServerProxy::update(float delta)
                         {
                             sp::io::DataBuffer serverUpdate;
                             serverUpdate << CMD_NEW_PROXY_CLIENT << info.client_id;
-                            main_socket->send(serverUpdate);
+                            main_socket->queue(serverUpdate);
                         }
                         else
                         {
@@ -254,7 +254,7 @@ void GameServerProxy::update(float delta)
                         int32_t client_id = 0;
                         packet >> client_id;
                         if (client_id == info.client_id)
-                            main_socket->send(packet);
+                            main_socket->queue(packet);
                     }
                     break;
                 case CMD_ALIVE_RESP:
@@ -263,7 +263,7 @@ void GameServerProxy::update(float delta)
                     {
                         sp::io::DataBuffer reply;
                         reply << CMD_ALIVE_RESP;
-                        info.socket->send(reply);
+                        info.socket->queue(reply);
                     }
                     break;
                 default:
@@ -275,8 +275,8 @@ void GameServerProxy::update(float delta)
                 {
                     sp::io::DataBuffer mainPacket;
                     mainPacket << CMD_PROXY_CLIENT_COMMAND << info.commandObjectId << info.client_id;
-                    main_socket->send(mainPacket);
-                    main_socket->send(packet);
+                    main_socket->queue(mainPacket);
+                    main_socket->queue(packet);
                 }
                 info.receiveState = CRS_Main;
                 break;
@@ -288,11 +288,23 @@ void GameServerProxy::update(float delta)
             {
                 sp::io::DataBuffer serverUpdate;
                 serverUpdate << CMD_DEL_PROXY_CLIENT << info.client_id;
-                main_socket->send(serverUpdate);
+                main_socket->queue(serverUpdate);
             }
 
             client_list.erase(client_list.begin() + n);
             n--;
+        }
+    }
+
+    if (last_send_time.get() >= SEND_INTERVAL)
+    {
+        last_send_time.restart();
+        if (main_socket && main_socket->getState() == sp::io::network::StreamSocket::State::Connected)
+            main_socket->sendSendQueue();
+        for (auto& info : client_list)
+        {
+            if (info.socket && info.socket->getState() == sp::io::network::StreamSocket::State::Connected)
+                info.socket->sendSendQueue();
         }
     }
 }
@@ -304,7 +316,7 @@ void GameServerProxy::sendAll(sp::io::DataBuffer& packet)
         for(auto& info : client_list)
         {
             if (info.validClient && info.socket)
-                info.socket->send(packet);
+                info.socket->queue(packet);
         }
     }
     else
@@ -312,7 +324,7 @@ void GameServerProxy::sendAll(sp::io::DataBuffer& packet)
         for(auto& info : client_list)
         {
             if (info.validClient && info.socket && targetClients.find(info.client_id) != targetClients.end())
-                info.socket->send(packet);
+                info.socket->queue(packet);
         }
         targetClients.clear();
     }

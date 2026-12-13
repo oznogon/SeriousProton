@@ -158,9 +158,9 @@ void GameServer::update(float /*gameDelta*/)
 {
     sp::SystemStopwatch update_run_time_clock;    //Clock used to measure how much time this update cycle is costing us.
 
-    if (last_update_time.get() < 1.0f / 60.0f) {
-        return; // Only update 60 times per second even if the game runs at higher FPS.
-    }
+     // Cap server updates even if the sim runs at higher FPS.
+    if (last_update_time.get() < 0.05f /* 20 Hz */) return;
+
     //Calculate our own delta, as we want wall-time delta, the gameDelta can be modified by the current game speed (could even be 0 on pause)
     float delta = last_update_time.restart();
 
