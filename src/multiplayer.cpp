@@ -25,10 +25,23 @@ namespace sp::io {
         uint32_t index, version;
         packet >> index >> version;
         if (game_client) {
+            // Validate the version, not just the index: server indices are
+            // reused after an entity is destroyed, and mapping by index
+            // alone would silently rebind stale references (e.g. a beam
+            // effect's target) to whatever entity now occupies the slot.
+            e = {};
             if (index < game_client->entity_mapping.size())
-                e = game_client->entity_mapping[index];
-            else
-                e = {};
+            {
+                auto mapped = game_client->entity_mapping[index];
+                if (mapped)
+                {
+                    if (auto si = mapped.getComponent<ServerIndex>())
+                    {
+                        if (si->index == index && si->version == version)
+                            e = mapped;
+                    }
+                }
+            }
         } else {
             e = sp::ecs::Entity::forced(index, version);
         }
@@ -93,10 +106,17 @@ template <> void multiplayerReplicationFunctions<sp::ecs::Entity>::receiveData(v
 
     uint32_t index;
     packet >> index;
+    *e = sp::ecs::Entity{};
     if (index < game_client->entity_mapping.size())
-        *e = game_client->entity_mapping[index];
-    else
-        *e = sp::ecs::Entity{};
+    {
+        auto mapped = game_client->entity_mapping[index];
+        // Legacy path transmits no version; at least verify the slot still
+        // holds the entity this index was created for.
+        if (mapped)
+            if (auto si = mapped.getComponent<ServerIndex>())
+                if (si->index == index)
+                    *e = mapped;
+    }
 }
 
 void MultiplayerObject::sendClientCommand(sp::io::DataBuffer& packet)
