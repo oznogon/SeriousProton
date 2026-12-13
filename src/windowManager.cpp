@@ -130,16 +130,17 @@ void Window::render()
         // separately so engine timing can attribute that backpressure.
         sp::SystemStopwatch acquire_watch;
         bool acquire_recorded = false;
-        auto finish_acquire = [&]() {
-            if (acquire_recorded)
-                return;
+        auto finishAcquire = [&]()
+        {
+            if (acquire_recorded) return;
+
             acquire_recorded = true;
-            gpu_acquire_seconds += acquire_watch.get();
+            gpu_acquire_seconds += static_cast<double>(acquire_watch.get());
         };
         SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device);
         if (!commands)
         {
-            finish_acquire();
+            finishAcquire();
             LOG(Error, "[sp-window] SDL_AcquireGPUCommandBuffer failed: ", SDL_GetError());
             return;
         }
@@ -147,12 +148,12 @@ void Window::render()
         Uint32 swapchain_w = 0, swapchain_h = 0;
         if (!SDL_AcquireGPUSwapchainTexture(commands, window, &swapchain, &swapchain_w, &swapchain_h))
         {
-            finish_acquire();
+            finishAcquire();
             LOG(Error, "[sp-window] SDL_AcquireGPUSwapchainTexture failed: ", SDL_GetError());
             SDL_SubmitGPUCommandBuffer(commands);
             return;
         }
-        finish_acquire();
+        finishAcquire();
         if (swapchain)
         {
             // A live resize or minimized window can report 0 size and cause div/0.
