@@ -7,6 +7,7 @@
 #include <unordered_set>
 #include <limits>
 #include <cmath>
+#include <algorithm>
 
 #include <glm/trigonometric.hpp>
 #include <glm/geometric.hpp>
@@ -86,6 +87,7 @@ void CollisionSystem::update(float delta)
     }
     if (delta <= 0.0f) return;
 
+    float max_speed = 0.0f; // EE units/sec, for adaptive substepping below
     for (auto [entity, transform, physics] : sp::ecs::Query<Transform, Physics>())
     {
         if (physics.physics_dirty)
@@ -107,6 +109,22 @@ void CollisionSystem::update(float delta)
 
             b2BodyDef bodyDef = b2DefaultBodyDef();
             bodyDef.type = physics.type == Physics::Type::Static ? b2_kinematicBody : b2_dynamicBody;
+            // Continuous collision (CCD) for dynamic bodies: without the
+            // bullet flag, fast-body TOI only checks the static tree, and
+            // EE has no static bodies (Static maps to kinematic), so fast
+            // ships could tunnel through planets/stations/other bodies
+            // entirely. Bullets additionally sweep against kinematic and
+            // dynamic bodies. Known Box2D limitation: bullet-vs-bullet
+            // pairs are skipped, so two fast ships can still tunnel
+            // through each other; discrete overlap usually still catches
+            // ship-sized radii at shipped speeds. Sensor bodies (missiles,
+            // asteroids) intentionally stay non-bullet: their shapes are
+            // sensors, which continuous collision does not stop at.
+            // The lower safety factor makes the solver engage CCD at
+            // moderate warp speeds instead of only extreme ones.
+            bodyDef.isBullet = physics.type == Physics::Type::Dynamic;
+            if (bodyDef.isBullet)
+                bodyDef.safetyFactor = 0.1f;
             bodyDef.userData = ptr;
             bodyDef.enableSleep = false;
             bodyDef.position = v2bPos(transform.position);
@@ -163,9 +181,25 @@ void CollisionSystem::update(float delta)
             b2Body_SetAngularVelocity(physics.body, glm::radians(physics.angular_velocity));
             physics.angular_velocity_user_set = false;
         }
+
+        max_speed = std::max(max_speed, glm::length(physics.linear_velocity));
     }
 
-    b2World_Step(worldId, delta, 4);
+    // Adaptive substepping: bullet CCD stops a fast body's initial
+    // approach, but gameplay systems re-apply velocity into a contact
+    // every tick, and Box2D ignores TOI at initial overlap, so a body
+    // moving many metres per substep can creep through a small body
+    // over successive ticks. Bound per-substep motion to ~1 Box2D unit
+    // for the fastest body (min 4 substeps as before, cap 32). At
+    // shipped template speeds the fastest body moves <2 units per
+    // step, so the count stays at the minimum and cost is unchanged;
+    // extreme warp (40,000 EE units/s) raises it to the cap.
+    int substeps = 4;
+    float max_motion = delta * max_speed / BOX2D_SCALE;
+    if (max_motion > 2.0f)
+        substeps = std::min(32, std::max(4, static_cast<int>(std::ceil(max_motion))));
+
+    b2World_Step(worldId, delta, substeps);
 
     std::vector<Collision> collision_pair_list;
     std::unordered_set<uint64_t> processed_pairs;
