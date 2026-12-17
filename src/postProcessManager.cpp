@@ -259,7 +259,7 @@ void PostProcessor::render(sp::RenderTarget& target)
             SDL_GPUTextureCreateInfo depth_info{};
             depth_info.type = SDL_GPU_TEXTURETYPE_2D;
             depth_info.format = static_cast<SDL_GPUTextureFormat>(depth_format);
-            depth_info.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+            depth_info.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
             depth_info.width = static_cast<Uint32>(size.x);
             depth_info.height = static_cast<Uint32>(size.y);
             depth_info.layer_count_or_depth = 1;

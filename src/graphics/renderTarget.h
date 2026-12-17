@@ -1,6 +1,7 @@
 #pragma once
 
 #include <glm/vec2.hpp>
+#include <glm/vec4.hpp>
 #include <glm/gtc/type_precision.hpp>
 #include <string_view>
 #include <vector>
@@ -142,6 +143,9 @@ public:
     static struct SDL_GPUCommandBuffer* getGpuCommands();
     static struct SDL_GPURenderPass* getGpuPass();
     static struct SDL_GPUTexture* getGpuTargetTexture();
+    static struct SDL_GPUTexture* getGpuDepthTexture();
+    static glm::ivec2 getGpuTargetSize();
+    static glm::ivec4 getGpuViewport();
     static unsigned int getGpuTargetFormat();
     static unsigned int getGpuDepthFormat();
     static unsigned int getGpuSampleCount();

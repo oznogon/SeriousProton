@@ -59,8 +59,10 @@ struct BillboardBatchVertexUniforms
     float _pad1 = 0.0f;
     float _pad2 = 0.0f;
     glm::vec4 proximityFade{0.0f}; // xy used
+    glm::vec4 cameraRight{1.0f, 0.0f, 0.0f, 0.0f};
+    glm::vec4 cameraUp{0.0f, 1.0f, 0.0f, 0.0f};
 };
-static_assert(sizeof(BillboardBatchVertexUniforms) == 160, "BillboardBatchVertexUniforms packing");
+static_assert(sizeof(BillboardBatchVertexUniforms) == 192, "BillboardBatchVertexUniforms packing");
 
 // shield vertex: base + shellOffset.
 struct ShieldVertexUniforms

@@ -2389,6 +2389,25 @@ SDL_GPUTexture* RenderTarget::getGpuTargetTexture()
     return gpu_target_stack.back().color;
 }
 
+SDL_GPUTexture* RenderTarget::getGpuDepthTexture()
+{
+    if (gpu_target_stack.empty())
+        return nullptr;
+    return gpu_target_stack.back().depth;
+}
+
+glm::ivec2 RenderTarget::getGpuTargetSize()
+{
+    if (gpu_target_stack.empty())
+        return glm::ivec2{0};
+    return gpu_target_stack.back().size;
+}
+
+glm::ivec4 RenderTarget::getGpuViewport()
+{
+    return gpu_viewport;
+}
+
 unsigned int RenderTarget::getGpuTargetFormat()
 {
     if (gpu_target_stack.empty())

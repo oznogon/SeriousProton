@@ -23,9 +23,15 @@
 
 #include <glm/gtc/type_ptr.hpp>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <thread>
 #include <stdlib.h>
+
+static float auto_screenshot_interval = 0.0f;
+static string auto_screenshot_prefix = "screenshot";
+static double auto_screenshot_next = 0.0;
+static int auto_screenshot_index = 0;
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb/stb_image_write.h>
@@ -212,7 +218,7 @@ void Window::render()
                     SDL_GPUTextureCreateInfo depth_info{};
                     depth_info.type = SDL_GPU_TEXTURETYPE_2D;
                     depth_info.format = static_cast<SDL_GPUTextureFormat>(gpu_depth_format);
-                    depth_info.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+                    depth_info.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
                     depth_info.width = swapchain_w;
                     depth_info.height = swapchain_h;
                     depth_info.layer_count_or_depth = 1;
@@ -271,6 +277,23 @@ void Window::render()
             }
         }
         SDL_SubmitGPUCommandBuffer(commands);
+
+        // Optional periodic captures for scripted visual tests. The first
+        // window writes numbered PNGs while the preference is enabled.
+        if (auto_screenshot_interval > 0.0f && !all_windows.empty() && *all_windows.front() == this)
+        {
+            const double now = static_cast<double>(SDL_GetPerformanceCounter())
+                / static_cast<double>(SDL_GetPerformanceFrequency());
+            if (auto_screenshot_next == 0.0)
+                auto_screenshot_next = now + auto_screenshot_interval;
+            if (now >= auto_screenshot_next)
+            {
+                char path[1024];
+                std::snprintf(path, sizeof(path), "%s_%04d.png", auto_screenshot_prefix.c_str(), auto_screenshot_index++);
+                saveScreenshotToFile(path);
+                auto_screenshot_next = now + auto_screenshot_interval;
+            }
+        }
     }
 
     // If multimonitor, trigger screenshots only on the first window.
@@ -282,6 +305,46 @@ void Window::render()
 void Window::swapBuffers()
 {
     // GPU path submits inside render(); nothing left to swap (no GL back buffer).
+}
+
+void Window::setAutoScreenshot(float interval, const string& prefix)
+{
+    auto_screenshot_interval = interval;
+    auto_screenshot_prefix = prefix;
+    auto_screenshot_next = 0.0;
+    auto_screenshot_index = 0;
+}
+
+bool Window::saveScreenshotToFile(const string& filename)
+{
+    SDL_GPUDevice* device = sp::gpu::getDevice();
+    if (all_windows.empty() || !device)
+        return false;
+    Window* w = *all_windows.front();
+    if (!w || !w->gpu_scene_texture)
+        return false;
+    const int width = w->gpu_scene_size.x;
+    const int height = w->gpu_scene_size.y;
+    std::vector<glm::u8vec4> pixels(static_cast<size_t>(width * height));
+    if (!sp::gpu::downloadTextureRGBA(device, w->gpu_scene_texture, width, height, pixels.data()))
+    {
+        LOG(Error, "[sp-window] Failed to download scene texture for screenshot.");
+        return false;
+    }
+    auto format = static_cast<SDL_GPUTextureFormat>(w->gpu_scene_format);
+    if (format == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM
+        || format == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB)
+    {
+        for (auto& pixel : pixels)
+            std::swap(pixel.r, pixel.b);
+    }
+    if (!stbi_write_png(filename.c_str(), width, height, 4, pixels.data(), width * 4))
+    {
+        LOG(Error, "[sp-window] Failed to save screenshot: ", filename);
+        return false;
+    }
+    LOG(Info, "[sp-window] Screenshot saved: ", filename);
+    return true;
 }
 
 void Window::saveAllScreenshotsToFile()
