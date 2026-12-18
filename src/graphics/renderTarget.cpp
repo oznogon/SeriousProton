@@ -247,6 +247,8 @@ static ImageInfo getTextureInfo(std::string_view texture)
     {
         stream = getResourceStream(texture);
         if (!stream) stream = getResourceStream(string(texture) + ".png");
+        if (!stream)
+            LOG(Debug, "Failed to load texture at path '", string(texture), "' as a resource stream.");
         image.loadFromStream(stream);
     }
 
@@ -261,7 +263,10 @@ static ImageInfo getTextureInfo(std::string_view texture)
 
     Rect uv_rect = atlas_texture->add(std::move(image), 1);
     image_info[texture] = {nullptr, size, uv_rect};
-    LOG(Debug, "[sp-atlas] Added ", string(texture), " to atlas@", uv_rect.position, " ", uv_rect.size, "  ", atlas_texture->usageRate() * 100.0f, "%");
+    if (size.x > 0 && size.y > 0)
+        LOG(Debug, "Added ", string(texture), " to atlas@", uv_rect.position, " ", uv_rect.size, "  ", atlas_texture->usageRate() * 100.0f, "%");
+    else
+        LOG(Debug, "Failed to add ", string(texture), " to atlas@ because its reported size was 0,0.");
     return {nullptr, size, uv_rect};
 }
 
