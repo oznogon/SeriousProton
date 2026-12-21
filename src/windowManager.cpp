@@ -285,13 +285,13 @@ void Window::render()
             const double now = static_cast<double>(SDL_GetPerformanceCounter())
                 / static_cast<double>(SDL_GetPerformanceFrequency());
             if (auto_screenshot_next == 0.0)
-                auto_screenshot_next = now + auto_screenshot_interval;
+                auto_screenshot_next = now + static_cast<double>(auto_screenshot_interval);
             if (now >= auto_screenshot_next)
             {
                 char path[1024];
                 std::snprintf(path, sizeof(path), "%s_%04d.png", auto_screenshot_prefix.c_str(), auto_screenshot_index++);
                 saveScreenshotToFile(path);
-                auto_screenshot_next = now + auto_screenshot_interval;
+                auto_screenshot_next = now + static_cast<double>(auto_screenshot_interval);
             }
         }
     }
