@@ -42,3 +42,5 @@ oz-fork-gpu, sdl3_gpu 20261129 -- migrate from SP's OpenGL renderer to SDL3's GP
 kzsh:mipmap-updates 20261129 -- adapted in oz-fork-gpu
 
 physicsreplication-destroy 20261211
+
+3026-add-resource-logging 20261218 -- adapted to remaining calls
