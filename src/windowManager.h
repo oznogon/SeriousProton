@@ -25,6 +25,11 @@ public:
     // Writes each window's framebuffer to a PNG, and adds a numeric suffix if
     // multimonitor is enabled.
     static void saveAllScreenshotsToFile();
+    // Download the first window's scene to an explicit path. Used by scripted
+    // captures/tests that need deterministic filenames.
+    static bool saveScreenshotToFile(const string& filename);
+    // Periodic capture for deterministic visual tests (0 disables).
+    static void setAutoScreenshot(float interval, const string& prefix);
 
     Mode getMode() { return mode; }
     void setMode(Mode mode);
