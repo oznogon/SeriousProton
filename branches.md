@@ -44,3 +44,6 @@ kzsh:mipmap-updates 20261129 -- adapted in oz-fork-gpu
 physicsreplication-destroy 20261211
 
 3026-add-resource-logging 20261218 -- adapted to remaining calls
+
+3026-escape-directoryresourceprovider 20261222
+
