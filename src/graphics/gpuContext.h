@@ -31,8 +31,13 @@ bool isAvailable();
 bool submitAndWait(SDL_GPUDevice* device, SDL_GPUCommandBuffer* commands);
 
 // Pick a depth format supported for DEPTH_STENCIL_TARGET usage,
-// preferring 24-bit depth.
+// preferring 32-bit float depth (for reversed-Z), then 24-bit.
 unsigned int pickDepthFormat(SDL_GPUDevice* device);
+
+// True when the depth format uses the reversed-Z path (near = 1, far = 0).
+bool isReversedDepthFormat(unsigned int depth_format);
+// Value to clear depth to for the selected depth format.
+float depthClearValue(unsigned int depth_format);
 
 // True when the device was created without Vulkan's optional depthClamp
 // feature. Pipelines must then set enable_depth_clip (SDL asserts otherwise).

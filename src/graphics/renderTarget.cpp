@@ -2396,7 +2396,7 @@ void RenderTarget::clearGpuDepthRect(int x, int y, int w, int h)
     color.resolve_texture = top.resolve;
     SDL_GPUDepthStencilTargetInfo depth{};
     depth.texture = top.depth;
-    depth.clear_depth = 1.0f;
+    depth.clear_depth = sp::gpu::depthClearValue(static_cast<unsigned int>(top.depth_format));
     depth.load_op = SDL_GPU_LOADOP_CLEAR;
     depth.store_op = SDL_GPU_STOREOP_STORE;
     depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
@@ -2428,7 +2428,7 @@ void RenderTarget::clearGpuColorDepthRect(int x, int y, int w, int h, glm::u8vec
     color.resolve_texture = top.resolve;
     SDL_GPUDepthStencilTargetInfo depth{};
     depth.texture = top.depth;
-    depth.clear_depth = 1.0f;
+    depth.clear_depth = sp::gpu::depthClearValue(static_cast<unsigned int>(top.depth_format));
     depth.load_op = SDL_GPU_LOADOP_CLEAR;
     depth.store_op = SDL_GPU_STOREOP_STORE;
     depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
