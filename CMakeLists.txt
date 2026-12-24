@@ -442,6 +442,7 @@ endif()
 target_compile_definitions(seriousproton_deps
     INTERFACE
         GLM_ENABLE_EXPERIMENTAL=1
+        GLM_FORCE_DEPTH_ZERO_TO_ONE=1
         SDL_FUNCTION_POINTER_IS_VOID_POINTER=1
         SP_WITH_SDL_GPU=1
         SP_WITH_ANISOTROPY=$<BOOL:${WITH_ANISOTROPY}>

@@ -242,7 +242,7 @@ void Window::render()
                         target.resolve_texture = gpu_scene_texture;
                     SDL_GPUDepthStencilTargetInfo depth{};
                     depth.texture = gpu_depth_texture;
-                    depth.clear_depth = 1.0f;
+                    depth.clear_depth = sp::gpu::depthClearValue(gpu_depth_format);
                     depth.load_op = SDL_GPU_LOADOP_CLEAR;
                     depth.store_op = SDL_GPU_STOREOP_DONT_CARE;
                     depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
