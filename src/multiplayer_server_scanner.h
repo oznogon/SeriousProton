@@ -37,7 +37,7 @@ public:
     virtual void update(float delta) override;
     void addCallbacks(std::function<void(const ServerInfo&)> newServerCallback, std::function<void(const ServerInfo&)> removedServerCallback);
 
-    void scanLocalNetwork();
+    void scanLocalNetwork(bool exponential_backoff = false);
     void scanMasterServer(string url);
 #ifdef STEAMSDK
     // Scan Steam for friends also playing EmptyEpsilon.
@@ -54,10 +54,13 @@ private:
     int server_port;
     std::unique_ptr<sp::io::network::UdpSocket> socket;
     sp::SystemTimer broadcast_timer;
+    bool local_scan_exponential_backoff = false;
+    float broadcast_interval = 0.0f;
 
     std::vector<ServerInfo> server_list;
     int version_number;
     constexpr static float BROADCAST_TIMEOUT = 2.0f;
+    constexpr static float MAX_BROADCAST_TIMEOUT = 16.0f;
     constexpr static float SERVER_TIMEOUT = 30.0f;
     constexpr static float STEAM_SERVER_TIMEOUT = 60.0f;
     constexpr static float STEAM_SCAN_INTERVAL = 3.0f;

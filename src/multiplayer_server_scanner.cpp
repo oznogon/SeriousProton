@@ -1,5 +1,6 @@
 #include "multiplayer_server_scanner.h"
 #include "io/http/request.h"
+
 #ifdef STEAMSDK
 #include <steam/steam_api.h>
 #include <unordered_set>
@@ -99,12 +100,14 @@ void ServerScanner::scanMasterServer(string url)
     master_server_scan_thread = std::thread(&ServerScanner::masterServerScanThread, this);
 }
 
-void ServerScanner::scanLocalNetwork()
+void ServerScanner::scanLocalNetwork(bool exponential_backoff)
 {
     if (socket) return;
 
     LOG(Info, "[sp-serverscan] Starting local server scanning.");
 
+    local_scan_exponential_backoff = exponential_backoff;
+    broadcast_interval = BROADCAST_TIMEOUT;
     socket = std::make_unique<sp::io::network::UdpSocket>();
     int port_nr = server_port + 1;
 
@@ -114,7 +117,7 @@ void ServerScanner::scanLocalNetwork()
         LOG(Error, "[sp-serverscan] Failed to join multicast port 666 for local network discovery.");
 
     socket->setBlocking(false);
-    broadcast_timer.repeat(BROADCAST_TIMEOUT);
+    broadcast_timer.start(broadcast_interval);
 }
 
 #ifdef STEAMSDK
@@ -193,11 +196,13 @@ void ServerScanner::update(float /* game_delta */)
 
     if (socket)
     {
+        bool sent_broadcast = false;
         if (broadcast_timer.isExpired())
         {
             sp::io::DataBuffer sendPacket;
             sendPacket << MULTIPLAYER_VERIFICATION_NUMBER << "ServerQuery" << int32_t(version_number);
             socket->sendMulticast(sendPacket, 666, server_port);
+            sent_broadcast = true;
         }
 
         sp::io::network::Address recv_address;
@@ -212,6 +217,39 @@ void ServerScanner::update(float /* game_delta */)
             if (verification == MULTIPLAYER_VERIFICATION_NUMBER
                 && (version_nr == version_number || version_nr == 0 || version_number == 0)
             ) updateServerEntry({ServerType::LAN, recv_address, static_cast<uint64_t>(recv_port), 0, name, {}});
+        }
+
+        if (local_scan_exponential_backoff)
+        {
+            bool has_lan_server = false;
+            for (const auto& server : server_list)
+            {
+                if (server.type == ServerType::LAN)
+                {
+                    has_lan_server = true;
+                    break;
+                }
+            }
+
+            if (has_lan_server)
+            {
+                if (broadcast_interval > BROADCAST_TIMEOUT)
+                {
+                    broadcast_interval = BROADCAST_TIMEOUT;
+                    broadcast_timer.start(broadcast_interval);
+                }
+            }
+            else if (sent_broadcast)
+            {
+                broadcast_interval = std::min(broadcast_interval * 2.0f, MAX_BROADCAST_TIMEOUT);
+            }
+
+            if (sent_broadcast)
+                broadcast_timer.start(broadcast_interval);
+        }
+        else if (sent_broadcast)
+        {
+            broadcast_timer.start(broadcast_interval);
         }
     }
 }
