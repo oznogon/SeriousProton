@@ -2244,6 +2244,8 @@ bool RenderTarget::beginGpuFrame(SDL_GPUCommandBuffer* commands, SDL_GPURenderPa
         return false;
     if (!ensureGpuResources(device, gpu_target_stack.back().format))
         return false;
+    if (!gpu_commands)
+        sp::gpu::beginDynamicUploadFrame();
     gpu_commands = commands;
     gpu_pass = pass;
     // Full-target viewport + scissor until 3D/clip code narrows them.

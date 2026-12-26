@@ -200,6 +200,8 @@ SDL_GPUSampler* nearest_clamp = nullptr;
 SDL_GPUSampler* nearest_repeat = nullptr;
 SDL_GPUTransferBuffer* dynamic_upload = nullptr;
 Uint32 dynamic_upload_capacity = 0;
+bool dynamic_upload_frame_started = false;
+Uint32 dynamic_upload_offset = 0;
 
 struct SamplerKey
 {
@@ -374,6 +376,12 @@ void releaseSamplers(SDL_GPUDevice* device)
     sampler_cache.clear();
 }
 
+void beginDynamicUploadFrame()
+{
+    dynamic_upload_frame_started = false;
+    dynamic_upload_offset = 0;
+}
+
 bool uploadBufferDynamic(SDL_GPUDevice* device, SDL_GPUBuffer* dst,
     unsigned int dst_offset, const void* data, unsigned int bytes)
 {
@@ -384,38 +392,66 @@ bool uploadBufferDynamic(SDL_GPUDevice* device, SDL_GPUBuffer* dst,
         return false;
     // A copy pass cannot nest inside the render pass: suspend, copy, resume.
     sp::RenderTarget::endGpuPass();
-    if (!dynamic_upload || dynamic_upload_capacity < bytes)
+    // WebGPU copies and pseudo-mapped uploads require 4-byte alignment.
+    const Uint32 aligned_bytes = (bytes + 3u) & ~3u;
+    Uint32 upload_offset = dynamic_upload_frame_started
+        ? dynamic_upload_offset
+        : 0u;
+    if (!dynamic_upload
+        || dynamic_upload_capacity < aligned_bytes
+        || (dynamic_upload_frame_started
+            && dynamic_upload_capacity - dynamic_upload_offset < aligned_bytes)
+    )
     {
         if (dynamic_upload)
             SDL_ReleaseGPUTransferBuffer(device, dynamic_upload);
+
         dynamic_upload = nullptr;
-        dynamic_upload_capacity = std::max<Uint32>(4 * 1024 * 1024, bytes);
+        dynamic_upload_capacity = std::max<Uint32>(4 * 1024 * 1024, aligned_bytes);
+        while (dynamic_upload_frame_started
+            && dynamic_upload_capacity - dynamic_upload_offset < aligned_bytes
+        ) dynamic_upload_capacity *= 2;
+
         SDL_GPUTransferBufferCreateInfo transfer_info{};
         transfer_info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
         transfer_info.size = dynamic_upload_capacity;
         dynamic_upload = SDL_CreateGPUTransferBuffer(device, &transfer_info);
+
         if (!dynamic_upload)
         {
             dynamic_upload_capacity = 0;
             LOG(Error, "[sp-gpu] Dynamic transfer creation failed: ", SDL_GetError());
             return false;
         }
+
+        dynamic_upload_frame_started = false;
+        dynamic_upload_offset = 0;
+        upload_offset = 0;
     }
-    // cycle=true gives this CPU mapping a fresh backing region while earlier
-    // copies are in flight; a single persistent transfer object avoids an
-    // allocation and release for every billboard/particle batch.
-    void* mapped = SDL_MapGPUTransferBuffer(device, dynamic_upload, true);
+
+    // Be careful with transfer buffer mapping/cycling. For example, Vulkan can
+    // allocate 4MB GPU RAM for every upload after the buffer fills up,
+    // regardless of the size being uploaded. Work around this by cycling within
+    // one dynamic buffer packed by offset.
+    // Also don't use download buffers. Thanks a lot WebGPU!!!!!!!
+    void* mapped = SDL_MapGPUTransferBuffer(device, dynamic_upload,
+        !dynamic_upload_frame_started);
+
     if (!mapped)
     {
         LOG(Error, "[sp-gpu] Dynamic transfer map failed: ", SDL_GetError());
         return false;
     }
-    std::memcpy(mapped, data, bytes);
+
+    dynamic_upload_frame_started = true;
+    std::memcpy(static_cast<Uint8*>(mapped) + upload_offset, data, bytes);
+    dynamic_upload_offset = upload_offset + aligned_bytes;
     SDL_UnmapGPUTransferBuffer(device, dynamic_upload);
 
     SDL_GPUCopyPass* copy_pass = SDL_BeginGPUCopyPass(commands);
     SDL_GPUTransferBufferLocation source{};
     source.transfer_buffer = dynamic_upload;
+    source.offset = upload_offset;
     SDL_GPUBufferRegion dest{};
     dest.buffer = dst;
     dest.offset = dst_offset;
@@ -431,6 +467,8 @@ void shutdownDynamicTransfers(SDL_GPUDevice* device)
         SDL_ReleaseGPUTransferBuffer(device, dynamic_upload);
     dynamic_upload = nullptr;
     dynamic_upload_capacity = 0;
+    dynamic_upload_frame_started = false;
+    dynamic_upload_offset = 0;
 }
 
 GpuTexture::GpuTexture(SDL_GPUDevice* device, glm::ivec2 size, const glm::u8vec4* pixels)
