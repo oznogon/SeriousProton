@@ -721,6 +721,14 @@ void Keybinding::setValue(float new_value, int key_type)
     this->value = threshold_value;
     // Store the signed value so getValue() preserves directional information.
     this->raw_value = new_value;
+
+    const Type type = static_cast<Type>((key_type & type_mask) >> 16);
+    if (type == Type::MouseMovement)
+        mouse_movement_value = new_value;
+    else if (type == Type::MouseWheel)
+        mouse_wheel_value = new_value;
+    else
+        non_mouse_value = new_value;
 }
 
 void Keybinding::postUpdate()

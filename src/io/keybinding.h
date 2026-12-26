@@ -136,6 +136,11 @@ public:
     bool getUp() const;
     // Returns a value in the range -1 to 1 for this keybinding. On keyboard keys this is always 0 or 1, but for joysticks this can be anywhere in the range -1.0 to 1.0
     float getValue() const;
+    // Per-device-class values for controls that need to distinguish sustained
+    // inputs (time-scaled) from mouse deltas/wheel ticks (event-scaled).
+    float getNonMouseValue() const { return non_mouse_value; }
+    float getMouseMovementValue() const { return mouse_movement_value; }
+    float getMouseWheelValue() const { return mouse_wheel_value; }
 
     void setSupportedInteractions(Interaction i) {
         supported_interactions = i;
@@ -260,6 +265,9 @@ private:
 
     float value;
     float raw_value = 0.0f;
+    float non_mouse_value = 0.0f;
+    float mouse_movement_value = 0.0f;
+    float mouse_wheel_value = 0.0f;
     bool down_event;
     bool up_event;
     float continuous_value = 0.0f;
