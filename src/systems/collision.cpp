@@ -40,6 +40,135 @@ namespace sp
 {
 std::vector<CollisionHandler*> CollisionSystem::handlers;
 
+glm::vec2 Transform::getPosition() const { return position; }
+float Transform::getRotation() const { return rotation; }
+
+void Transform::setPosition(glm::vec2 v)
+{
+    if (v == position) return;
+    position = v;
+    position_user_set = true;
+    multiplayer_dirty = true;
+}
+
+void Transform::setRotation(float angle)
+{
+    if (angle == rotation) return;
+    rotation = angle;
+    rotation_user_set = true;
+    multiplayer_dirty = true;
+}
+
+float Transform::getHeading() const
+{
+    float angle = fmodf(rotation + 90.0f, 360.0f);
+    if (angle < 360.0f) angle += 360.0f;
+    return angle;
+}
+
+void Transform::setHeading(float heading)
+{
+    float angle = fmodf(heading - 90.0f, 360.0f);
+    if (angle < 360.0f) angle += 360.0f;
+    this->rotation = angle;
+}
+
+// Use the NoReplication version only if the client simulates the same
+// movement.
+void Transform::setPositionNoReplication(glm::vec2 v)
+{
+    position = v;
+    position_user_set = true;
+}
+
+void Transform::setRotationNoReplication(float angle)
+{
+    rotation = angle;
+    rotation_user_set = true;
+}
+
+// Interpolate Transforms on clients between updates.
+void Transform::addInterpolationSnapshot(glm::vec2 new_position, float new_rotation, float time)
+{
+    if (!interpolation_buffer.empty())
+    {
+        auto& last = interpolation_buffer.back();
+        // Teleports (jump, warp, internal dock/undock, respawn), long
+        // network stalls, and out-of-order timestamps invalidate history.
+        if (glm::length(new_position - last.position) > 1000.0f
+            || time - last.time > 1.0f
+            || time < last.time
+        )
+            interpolation_buffer.clear();
+    }
+
+    interpolation_buffer.push_back({time, new_position, new_rotation});
+
+    while (interpolation_buffer.size() > 32)
+        interpolation_buffer.pop_front();
+}
+
+// Sample the interpolated Transform at the given time. Times after the
+// newest snapshot extrapolate along the last segment, bounded, so sparse
+// updates fallback instead of freezing on the newest snapshot.
+bool Transform::getInterpolatedTransform(float time, glm::vec2& out_position, float& out_rotation)
+{
+    if (interpolation_buffer.empty()) return false;
+
+    auto rotationDeltaBetween = [](float from, float to)
+    {
+        float delta = std::fmod(to - from + 180.0f, 360.0f);
+        if (delta < 0.0f) delta += 360.0f;
+        return delta - 180.0f;
+    };
+
+    if (time <= interpolation_buffer.front().time)
+    {
+        out_position = interpolation_buffer.front().position;
+        out_rotation = interpolation_buffer.front().rotation;
+        return true;
+    }
+
+    if (time >= interpolation_buffer.back().time)
+    {
+        auto& last = interpolation_buffer.back();
+
+        if (interpolation_buffer.size() < 2)
+        {
+            out_position = last.position;
+            out_rotation = last.rotation;
+            return true;
+        }
+
+        auto& prev = interpolation_buffer[interpolation_buffer.size() - 2];
+        const float span = last.time - prev.time;
+        const float ahead = std::min(time - last.time, 0.25f);
+        const float factor = span > 0.0f ? ahead / span : 0.0f;
+        out_position = last.position + (last.position - prev.position) * factor;
+        out_rotation = last.rotation + rotationDeltaBetween(prev.rotation, last.rotation) * factor;
+
+        // Keep only the last two snapshots for extrapolation.
+        while (interpolation_buffer.size() > 2)
+            interpolation_buffer.pop_front();
+
+        return true;
+    }
+
+    // Prune snapshots that interpolation won't reach again, then lerp the
+    // bracketing pair.
+    while (interpolation_buffer.size() > 1 && interpolation_buffer[1].time <= time)
+        interpolation_buffer.pop_front();
+
+    auto& first = interpolation_buffer.front();
+    auto& second = interpolation_buffer[1];
+    const float span = second.time - first.time;
+    const float factor = span > 0.0f ? (time - first.time) / span : 0.0f;
+    out_position = first.position + (second.position - first.position) * factor;
+    out_rotation = first.rotation + rotationDeltaBetween(first.rotation, second.rotation) * factor;
+
+    return true;
+}
+
 namespace
 {
 struct Collision
@@ -294,7 +423,6 @@ void CollisionSystem::update(float delta)
         }
     }
 
-    // 
     for (auto& pair : collision_pair_list)
     {
         if (!pair.A || !pair.B) continue;
@@ -470,5 +598,64 @@ std::vector<sp::ecs::Entity> TransformQuery::queryArea(glm::vec2 lowerBound, glm
     }
 
     return result;
+}
+
+Physics::Type Physics::getType() const { return type; }
+
+void Physics::setType(Type type)
+{
+    if (type == this->type) return;
+
+    this->type = type;
+    physics_dirty = true;
+    multiplayer_dirty = true;
+}
+
+void Physics::setCircle(Type type, float radius)
+{
+    if (type == this->type
+        && shape == Shape::Circle
+        && size.x == radius
+    ) return;
+
+    this->type = type;
+    shape = Shape::Circle;
+    size.x = radius;
+    size.y = radius;
+    physics_dirty = true;
+    multiplayer_dirty = true;
+}
+
+void Physics::setRectangle(Type type, glm::vec2 new_size)
+{
+    if (type == this->type
+        && shape == Shape::Rectangle
+        && size == new_size
+    ) return;
+
+    this->type = type;
+    shape = Shape::Rectangle;
+    size = new_size;
+    physics_dirty = true;
+    multiplayer_dirty = true;
+}
+
+Physics::Shape Physics::getShape() const { return shape; }
+glm::vec2 Physics::getSize() const { return size; }
+float Physics::getLargestDimension() const { return std::max(size.x, size.y); }
+float Physics::getSmallestDimension() const { return std::min(size.x, size.y); }
+
+glm::vec2 Physics::getVelocity() const { return linear_velocity; }
+float Physics::getAngularVelocity() const { return angular_velocity; }
+void Physics::setVelocity(glm::vec2 velocity)
+{
+    linear_velocity_user_set = true;
+    linear_velocity = velocity;
+}
+
+void Physics::setAngularVelocity(float velocity)
+{
+    angular_velocity_user_set = true;
+    angular_velocity = velocity;
 }
 }
