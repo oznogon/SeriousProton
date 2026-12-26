@@ -249,9 +249,10 @@ struct SingularityFragmentUniforms
     glm::vec4 depthParams{0.0f}; // x far plane, y reversed depth, zw viewport pixels
     glm::vec4 counts{0.0f}; // x singularity count
     glm::vec4 positionRadius[max_singularities]{};
-    glm::vec4 params[max_singularities]{}; // x type (0 black hole, 1 wormhole)
+    glm::vec4 params[max_singularities]{}; // x type, y lensing strength, zw ring inner/outer
+    glm::vec4 params2[max_singularities]{}; // x brightness, y glow strength, z spin speed
 };
-static_assert(sizeof(SingularityFragmentUniforms) == 352,
+static_assert(sizeof(SingularityFragmentUniforms) == 480,
     "SingularityFragmentUniforms packing");
 
 } // namespace gpu
