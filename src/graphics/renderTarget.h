@@ -131,6 +131,10 @@ public:
         unsigned int sample_count = 0, struct SDL_GPUTexture* resolve_texture = nullptr);
     static void popGpuTarget();
     bool beginGpuFrame(struct SDL_GPUCommandBuffer* commands, struct SDL_GPURenderPass* pass);
+    // Install an already-started pass for direct GPU draws only. Unlike
+    // beginGpuFrame this does not reconfigure 2D batch pipelines.
+    static bool beginGpuDirectPass(struct SDL_GPUCommandBuffer* commands,
+        struct SDL_GPURenderPass* pass);
     void endGpuFrame();
     // End the active pass without closing the frame (uploads split passes).
     static void endGpuPass();

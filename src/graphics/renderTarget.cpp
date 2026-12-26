@@ -2252,6 +2252,18 @@ bool RenderTarget::beginGpuFrame(SDL_GPUCommandBuffer* commands, SDL_GPURenderPa
     return true;
 }
 
+bool RenderTarget::beginGpuDirectPass(SDL_GPUCommandBuffer* commands,
+    SDL_GPURenderPass* pass)
+{
+    if (!commands || !pass || gpu_target_stack.empty())
+        return false;
+    gpu_commands = commands;
+    gpu_pass = pass;
+    gpu_viewport = glm::ivec4{0};
+    applyGpuViewportAndScissor();
+    return true;
+}
+
 void RenderTarget::endGpuFrame()
 {
     // Flush any pending batches into the pass, then close it. Draws may have
