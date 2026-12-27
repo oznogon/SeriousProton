@@ -167,6 +167,19 @@ struct PlanetFragmentUniforms
 };
 static_assert(sizeof(PlanetFragmentUniforms) == 80, "PlanetFragmentUniforms packing");
 
+struct PlanetRingFragmentUniforms
+{
+    glm::vec4 color{1.0f};
+    glm::vec4 fogColor{0.0f};
+    float fogDistance = 0.0f;
+    float innerRadius = 0.8f;
+    float bandFrequency = 0.4f;
+    float bandContrast = 0.65f;
+    float gaps = 0.5f;
+    float opacity = 0.85f;
+};
+static_assert(sizeof(PlanetRingFragmentUniforms) == 56, "PlanetRingFragmentUniforms packing");
+
 struct ShieldFragmentUniforms
 {
     glm::vec4 color{1.0f};
