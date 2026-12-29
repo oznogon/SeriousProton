@@ -185,7 +185,7 @@ static glm::vec2 getAtlasWhitePixel()
     return white_pixel;
 }
 
-static int getFontPixelSize()
+int RenderTarget::getFontPixelSize()
 {
     return getAtlasSize().x >= 4096 ? 64 : 32;
 }

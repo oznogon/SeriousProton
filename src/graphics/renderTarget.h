@@ -46,6 +46,7 @@ public:
 
     static void setDefaultFont(sp::Font* font);
     static sp::Font* getDefaultFont();
+    static int getFontPixelSize();
 
     void drawSprite(std::string_view texture, glm::vec2 center, float size, glm::u8vec4 color={255,255,255,255});
     void drawSpriteClipped(std::string_view texture, glm::vec2 center, float size, sp::Rect clip_rect, glm::u8vec4 color={255,255,255,255});
