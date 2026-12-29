@@ -259,13 +259,16 @@ struct SingularityFragmentUniforms
     glm::vec4 cameraRight{1.0f, 0.0f, 0.0f, 1.0f}; // xyz right, w tan(half fov)
     glm::vec4 cameraUp{0.0f, 1.0f, 0.0f, 1.0f}; // xyz up, w aspect
     glm::vec4 cameraForward{0.0f, 0.0f, 1.0f, 1.0f}; // xyz forward, w near plane
-    glm::vec4 depthParams{0.0f}; // x far plane, y reversed depth, zw viewport pixels
-    glm::vec4 counts{0.0f}; // x singularity count
-    glm::vec4 backgroundParams{0.0f}; // x skybox blend, y has skybox, z oblique clip
+    // x effective far plane, y reversed depth, z/w reserved (viewport pixels).
+    glm::vec4 depthParams{0.0f};
+    // x singularity count, y overlay present, z/w nested portal blur scale.
+    glm::vec4 counts{0.0f};
+    // x skybox blend, y has skybox, z oblique clip, w reserved.
+    glm::vec4 backgroundParams{0.0f};
     glm::mat4 inverseClipProjection{1.0f};
     glm::vec4 positionRadius[max_singularities]{};
     glm::vec4 params[max_singularities]{}; // x type, y lensing strength, zw ring inner/outer
-    glm::vec4 params2[max_singularities]{}; // x brightness, y glow strength, z spin speed
+    glm::vec4 params2[max_singularities]{}; // x brightness, y glow, z spin speed, w portal slot
 };
 static_assert(sizeof(SingularityFragmentUniforms) == 560,
     "SingularityFragmentUniforms packing");
