@@ -79,6 +79,9 @@ void releaseSamplers(SDL_GPUDevice* device);
 // dynamic 3D geometry (spacedust, particles, client arrays).
 bool uploadBufferDynamic(SDL_GPUDevice* device, struct SDL_GPUBuffer* dst,
     unsigned int dst_offset, const void* data, unsigned int bytes);
+// Reset the per-frame dynamic upload arena. Called when a new command buffer
+// frame begins on the outermost render target.
+void beginDynamicUploadFrame();
 void shutdownDynamicTransfers(SDL_GPUDevice* device);
 
 // RAII sampled 2D texture. Move-only.

@@ -192,7 +192,7 @@ static glm::vec2 getAtlasWhitePixel()
     return white_pixel;
 }
 
-static int getFontPixelSize()
+int RenderTarget::getFontPixelSize()
 {
     return getAtlasSize().x >= 4096 ? 64 : 32;
 }
@@ -2312,9 +2312,23 @@ bool RenderTarget::beginGpuFrame(SDL_GPUCommandBuffer* commands, SDL_GPURenderPa
         return false;
     if (!ensureGpuResources(device, gpu_target_stack.back().format))
         return false;
+    if (!gpu_commands)
+        sp::gpu::beginDynamicUploadFrame();
     gpu_commands = commands;
     gpu_pass = pass;
     // Full-target viewport + scissor until 3D/clip code narrows them.
+    gpu_viewport = glm::ivec4{0};
+    applyGpuViewportAndScissor();
+    return true;
+}
+
+bool RenderTarget::beginGpuDirectPass(SDL_GPUCommandBuffer* commands,
+    SDL_GPURenderPass* pass)
+{
+    if (!commands || !pass || gpu_target_stack.empty())
+        return false;
+    gpu_commands = commands;
+    gpu_pass = pass;
     gpu_viewport = glm::ivec4{0};
     applyGpuViewportAndScissor();
     return true;

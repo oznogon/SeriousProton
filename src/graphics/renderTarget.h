@@ -46,6 +46,7 @@ public:
 
     static void setDefaultFont(sp::Font* font);
     static sp::Font* getDefaultFont();
+    static int getFontPixelSize();
 
     void drawSprite(std::string_view texture, glm::vec2 center, float size, glm::u8vec4 color={255,255,255,255});
     void drawSpriteClipped(std::string_view texture, glm::vec2 center, float size, sp::Rect clip_rect, glm::u8vec4 color={255,255,255,255});
@@ -131,6 +132,10 @@ public:
         unsigned int sample_count = 0, struct SDL_GPUTexture* resolve_texture = nullptr);
     static void popGpuTarget();
     bool beginGpuFrame(struct SDL_GPUCommandBuffer* commands, struct SDL_GPURenderPass* pass);
+    // Install an already-started pass for direct GPU draws only. Unlike
+    // beginGpuFrame this does not reconfigure 2D batch pipelines.
+    static bool beginGpuDirectPass(struct SDL_GPUCommandBuffer* commands,
+        struct SDL_GPURenderPass* pass);
     void endGpuFrame();
     // End the active pass without closing the frame (uploads split passes).
     static void endGpuPass();
