@@ -1,5 +1,6 @@
 #include "graphics/ktx2texture.h"
 
+#include <limits>
 #include <mutex>
 
 #if defined(__GNUC__) && !defined(__clang__)
@@ -19,14 +20,19 @@ namespace sp {
         static std::unique_ptr<Details> load(std::vector<uint8_t>&& data)
         {
             static std::once_flag transcoder_init;
-            std::call_once(transcoder_init, [] { basist::basisu_transcoder_init(); });
+            std::call_once(transcoder_init, [] { basist::basisu_transcoder_init(true); });
 
-            std::unique_ptr<Details> result{ new Details{} };
-
-            if (!result->transcoder.init(data.data(), static_cast<uint32_t>(data.size())))
+            if (data.size() > std::numeric_limits<uint32_t>::max())
                 return {};
 
+            std::unique_ptr<Details> result{ new Details{} };
             result->transcoding_data = std::move(data);
+
+            if (!result->transcoder.init(
+                    result->transcoding_data.data(), static_cast<uint32_t>(result->transcoding_data.size())))
+                return {};
+            if (!result->transcoder.start_transcoding())
+                return {};
             return result;
         }
 
@@ -37,16 +43,25 @@ namespace sp {
             if (!transcoder.get_image_level_info(info, mip_level, 0, 0))
                 return {};
 
-            if (!transcoder.start_transcoding())
+            const auto is_uncompressed = basist::basis_transcoder_format_is_uncompressed(target_format);
+            uint32_t total_blocks_or_pixels = info.m_total_blocks;
+            if (is_uncompressed)
+            {
+                const auto pixel_count = static_cast<uint64_t>(info.m_orig_width) * info.m_orig_height;
+                if (pixel_count > std::numeric_limits<uint32_t>::max())
+                    return {};
+                total_blocks_or_pixels = static_cast<uint32_t>(pixel_count);
+            }
+
+            const auto total_bytes = basist::basis_compute_transcoded_image_size_in_bytes(
+                target_format, info.m_orig_width, info.m_orig_height);
+            if (total_bytes == 0 || total_bytes % sizeof(T) != 0)
                 return {};
 
-            const auto block_or_pixel_size = basist::basis_get_bytes_per_block_or_pixel(target_format);
-            const auto is_uncompressed = basist::basis_transcoder_format_is_uncompressed(target_format);
-            auto total_blocks_or_pixels = is_uncompressed ? info.m_orig_width * info.m_orig_height : info.m_total_blocks;
+            std::vector<T> pixels_or_blocks(total_bytes / sizeof(T));
 
-            std::vector<T> pixels_or_blocks(total_blocks_or_pixels * block_or_pixel_size / sizeof(T));
-
-            if (!transcoder.transcode_image_level(info.m_level_index, 0, 0, pixels_or_blocks.data(), static_cast<uint32_t>(pixels_or_blocks.size() * sizeof(T)), target_format))
+            if (!transcoder.transcode_image_level(
+                    info.m_level_index, 0, 0, pixels_or_blocks.data(), total_blocks_or_pixels, target_format))
                 return {};
 
             return pixels_or_blocks;
