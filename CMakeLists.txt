@@ -51,7 +51,7 @@ include(FetchContent)
 if(EMSCRIPTEN AND WITH_WEBGPU)
     # Exact commit: the experimental WebGPU SDL_GPU backend is not in any
     # release tag yet. Keep native builds on the stable release tag.
-    set(SDL3_GIT_TAG "6bd5aadc6aeb5df55693ede7ad740421ea341e03")
+    set(SDL3_GIT_TAG "preview-3.5.2")
     set(SDL3_GIT_SHALLOW OFF)
     set(SDL_GPU ON CACHE BOOL "" FORCE)
     set(SDL_WEBGPU ON CACHE BOOL "" FORCE)
