@@ -47,3 +47,4 @@ physicsreplication-destroy 20261211
 
 3026-escape-directoryresourceprovider 20261222
 
+oz-fork-emscripten 20261231 -- implemented in SDL3 3.5.2
